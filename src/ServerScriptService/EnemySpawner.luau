@@ -254,12 +254,9 @@ end
 --
 -- Если enemy умирает в пути (Parent становится nil), просто прекращаем движение без вызова onBreach.
 -- План перелезания: вверх по преграде, поверху и вниз с другой стороны. Собирается
--- один раз в момент, когда жук упёрся, и дальше просто отыгрывается по таймеру.
---
--- Таймер, а не поиск опоры каждый кадр — это прямое требование дизайна:
--- выбранный способ всегда завершается, жук не может застрять на весу или бесконечно
--- пересчитывать. Поэтому же разрушенная по дороге преграда ничего не меняет: жук
--- доводит движение до конца и просто оказывается по ту сторону.
+-- один раз в момент, когда жук упёрся; дальше тело само идёт к точке выхода и лезет по
+-- стене/крыше/спуску через решатель толпы (Crowd.Climb/Perch). Предел времени — только
+-- страховка от вечного застревания на стене, а не расписание отрезков.
 --
 -- Точка выхода — первая точка маршрута, где нет НИКАКОЙ постройки, а не просто
 -- другая. Следы соседних стен перекрываются, и с проверкой «другая постройка» жук слезал
@@ -307,89 +304,20 @@ local function planClimb(position, points, cells, index, climbHeight, climbSpeed
 	end
 
 	local horizontal = flatDelta.Unit
-	local topY = position.Y + peak
-	local function overhead(distance)
-		local at = position + horizontal * distance
-		return Vector3.new(at.X, topY, at.Z)
-	end
 
 	-- Подъём почти отвесный, с небольшим наклоном вперёд: жук ползёт по СТЕНКЕ, а не
 	-- наискосок сквозь преграду. Первая версия вела его сразу на треть пути к выходу, и тело
 	-- полподъёма ехало внутри мешков — видно на плейтесте.
 	local span = flatDelta.Magnitude
-	local lean = math.min(1, span * 0.35)
-	local topEntry, topExit = overhead(lean), overhead(span - lean)
-	local vertical = math.max(peak / climbSpeed, 0.05)
-	local across = math.max((topExit - topEntry).Magnitude / math.max(speed, 0.1), 0.05)
 
 	return {
 		height = peak,
 		horizontal = horizontal,
-		-- Для перелезания телом (толпа на точках): куда выйти, с какой скоростью лезть, ширина.
+		-- Перелезание телом (толпа на точках): куда выйти, с какой скоростью лезть, ширина.
 		exit = exitPoint,
 		speed = climbSpeed,
 		span = span,
-		time = 0,
-		leg = 1,
-		-- «Верх» жука на подъёме и спуске — это сторона ОТ стены: брюхом он прижат
-		-- к поверхности. Наверху он просто идёт по крыше. Стена подъёма — впереди (верх
-		-- смотрит назад, -horizontal), стена спуска — уже ПОЗАДИ жука (верх смотрит вперёд,
-		-- +horizontal). Раньше у спуска стоял тот же -horizontal, и жук слезал с мешков
-		-- мордой вниз брюхом наружу (плейтест: «у них не туда смотрит брюхо»).
-		legs = {
-			{ from = position, to = topEntry, duration = vertical, up = -horizontal },
-			{ from = topEntry, to = topExit, duration = across, up = Vector3.yAxis },
-			{ from = topExit, to = exitPoint, duration = vertical, up = horizontal },
-		},
 	}
-end
-
--- Один кадр перелезания. Возвращает точку, куда встать, направление движения и его
--- «верх» — либо nil, если всё уже кончилось. Отрезок может закончиться и посреди кадра:
--- остаток времени перетекает в следующий, а не теряется — иначе на просадке кадров
--- подъём шёл бы дольше, чем посчитал поиск пути.
-local CLIMB_BEND = 0.25 -- сек перегиба через ребро преграды (см. advanceClimb)
-
-local function advanceClimb(climb, dt)
-	climb.time += dt
-
-	local leg = climb.legs[climb.leg]
-	while leg and climb.time >= leg.duration do
-		climb.time -= leg.duration
-		climb.leg += 1
-		leg = climb.legs[climb.leg]
-	end
-
-	if not leg then
-		return nil
-	end
-
-	local fraction = math.clamp(climb.time / leg.duration, 0, 1)
-	local direction = leg.to - leg.from
-	if direction.Magnitude < 1e-3 then
-		direction = climb.horizontal
-	end
-	local up = leg.up
-
-	-- Перегиб через ребро — плавный: первые CLIMB_BEND секунд отрезка ход и «верх» переходят
-	-- от прошлого отрезка к новому, а не щёлкают на 90° за кадр.
-	local previous = climb.legs[climb.leg - 1]
-	if previous and climb.time < CLIMB_BEND then
-		local t = climb.time / CLIMB_BEND
-		t = t * t * (3 - 2 * t)
-		local before = previous.to - previous.from
-		before = before.Magnitude > 1e-3 and before.Unit or climb.horizontal
-		local blendDirection = before:Lerp(direction.Unit, t)
-		local blendUp = previous.up:Lerp(up, t)
-		if blendDirection.Magnitude > 1e-3 and blendUp.Magnitude > 1e-3 then
-			direction = blendDirection
-			up = blendUp.Unit
-		end
-	end
-
-	-- Скорость отрезка нужна атрибуту Velocity: по нему снаряды берут упреждение,
-	-- а лезущий жук движется со своей скоростью подъёма, а не со скоростью ходьбы.
-	return leg.from:Lerp(leg.to, fraction), direction.Unit, up, (leg.to - leg.from).Magnitude / leg.duration
 end
 
 -- Ближайший живой наземный жук из folder, до которого enemy уже дотягивается жвалами.
@@ -612,14 +540,6 @@ local function moveThroughArena(enemy, enemyData, offset, onBreach, state)
 	-- то короткая сбавка. Средняя та же, что в таблице.
 	local pace = enemyData.pace
 
-	-- Затухание толчка (доля накопленного смещения в секунду). Не баланс, а ощущение:
-	-- сама сила отдачи и притяжения живёт в таблице элементов, а здесь только то, за сколько
-	-- кадров жук её отъезжает. Мгновенный перенос читался бы телепортом и ломал бы толкучку.
-	local PUSH_DECAY = 8
-	-- Больше этого за кадр толчок жука не двигает: Crowd проверяет постройки только в конечной
-	-- точке, и на просадке сервера (dt 0.1+) или под сложенной отдачей кадр перепрыгивал бы стенку.
-	local PUSH_STEP_MAX = 1.5
-
 	while enemy.Parent do
 		local dt = RunService.Heartbeat:Wait()
 		if not enemy.Parent then
@@ -642,10 +562,10 @@ local function moveThroughArena(enemy, enemyData, offset, onBreach, state)
 		-- Подброс Атмосферы (Effects.OnToss): жук летит по дуге в выбранную точку и сам
 		-- не идёт. Приземлился — маршрут считается заново оттуда, где он упал.
 		local toss = state.toss
-		if toss and Crowd.IsSoft(enemy) then
-			-- Толпа на точках (Workspace.SoftCrowd): не дуга по времени, а бросок. Вверх — так,
-			-- чтобы дуга решателя поднялась на высоту броска, вбок — чтобы упасть в выбранную
-			-- клетку. Дальше тяжесть, соседи и стены — как у любого тела. Сел — идёт дальше.
+		if toss then
+			-- Толпа на точках: не дуга по времени, а бросок. Вверх — так, чтобы дуга решателя
+			-- поднялась на высоту броска, вбок — чтобы упасть в выбранную клетку. Дальше
+			-- тяжесть, соседи и стены — как у любого тела. Сел — идёт дальше.
 			if not toss.launched then
 				toss.launched = true
 				Crowd.Launch(enemy, Crowd.TossVelocity(toss.from, toss.to, toss.height))
@@ -659,23 +579,6 @@ local function moveThroughArena(enemy, enemyData, offset, onBreach, state)
 			local landed = now - toss.start > SOFT_TOSS_LAND and not Crowd.Airborne(enemy)
 			if landed or now - toss.start > toss.duration * 3 + 2 then
 				state.toss = nil
-				climb = nil
-				dirty = true
-				lastRepath = 0
-				enemy:SetAttribute("Tossed", nil)
-			end
-			continue
-		elseif toss then
-			local t = math.min((now - toss.start) / toss.duration, 1)
-			local position = toss.from:Lerp(toss.to, t) + Vector3.new(0, toss.height * 4 * t * (1 - t), 0)
-			enemy:PivotTo(CFrame.new(position) * enemy:GetPivot().Rotation)
-			-- Соседи должны знать, где он сейчас: без этого в толкучке на точке взлёта стоял
-			-- призрак, а при посадке Crowd откатывал жука туда, откуда его подбросили.
-			Crowd.Park(enemy, position)
-			setVelocity((toss.to - toss.from) / toss.duration)
-			if t >= 1 then
-				state.toss = nil
-				state.pathPosition = toss.to
 				climb = nil
 				dirty = true
 				lastRepath = 0
@@ -819,15 +722,12 @@ local function moveThroughArena(enemy, enemyData, offset, onBreach, state)
 				if mode == "climb" then
 					climb = planClimb(position, points, cells, index,
 						profile.climbHeight, profile.climbSpeed, speed, scale)
-					if climb and Crowd.IsSoft(enemy) then
-						-- Толпа на точках: не отрезки по таймеру, а телом — идёт к точке выхода,
-						-- упирается в стену, лезет по ней, идёт по крыше, слезает (см. ветку ниже).
-						climb.soft = true
+					if climb then
+						-- Телом: идёт к точке выхода, упирается в стену, лезет по ней, идёт по
+						-- крыше, слезает (см. ветку ниже).
 						climb.started = now
 						climb.limit = (2 * climb.height / climb.speed + climb.span / math.max(speed, 0.1))
 							* SOFT_CLIMB_GIVEUP + SOFT_CLIMB_GIVEUP
-					end
-					if climb then
 						print(("[Преграда] %s лезет через %s (высота %.1f)")
 							:format(enemy.Name, blocker.Name, climb.height))
 					end
@@ -913,9 +813,9 @@ local function moveThroughArena(enemy, enemyData, offset, onBreach, state)
 				setVelocity(moving and move.Magnitude > 1e-3 and heading * fleeSpeed or Vector3.zero)
 				-- Отбежав, он сошёл с маршрута: путь надо будет считать заново.
 				dirty = true
-			elseif climb and climb.soft then
-				-- Перелезание телом (толпа на точках). Маршрут даёт только разрешение лезть на эту
-				-- высоту с этой скоростью и направление к точке выхода; стену, крышу и спуск решатель
+			elseif climb then
+				-- Перелезание телом. Маршрут даёт только разрешение лезть на эту высоту с этой
+				-- скоростью и направление к точке выхода; стену, крышу и спуск решатель
 				-- отыгрывает точками, вверх и вниз — со скоростью подъёма (цена в Grid та же).
 				-- Жук, как и раньше, остаётся наземным: Flying не появляется.
 				local slowPercent = enemy:GetAttribute("SlowPercent") or 0
@@ -926,7 +826,7 @@ local function moveThroughArena(enemy, enemyData, offset, onBreach, state)
 				local toExit = flat(climb.exit - position)
 				local passed = toExit.Magnitude < SOFT_CLIMB_EXIT or toExit:Dot(climb.horizontal) <= 0
 				if passed and perch == "ground" then
-					-- Слез по ту сторону: маршрут сразу заново (как у перелезания по таймеру).
+					-- Слез по ту сторону: маршрут сразу заново.
 					climb = nil
 					Crowd.Climb(enemy, 0, 0)
 					dirty = true
@@ -946,38 +846,6 @@ local function moveThroughArena(enemy, enemyData, offset, onBreach, state)
 					end
 					desired = position + heading * walk * dt
 					setVelocity(if perch == "wall" then Vector3.new(0, climbRate, 0) else heading * walk)
-				end
-			elseif climb then
-				-- Перелезание. Жук при этом ОСТАЁТСЯ НАЗЕМНЫМ (подтверждённое правило физики):
-				-- атрибут Flying не появляется, все земные турели, зоны Землетрясения и цепь
-				-- Электричества по нему работают — меняется только анимация и занимаемое время.
-				--
-				-- Замедление тянет и его: замороженный жук не может перелезать бодрее, чем ходит.
-				local slowPercent = enemy:GetAttribute("SlowPercent") or 0
-				local at, direction, upVector, rate = advanceClimb(climb, dt * (1 - slowPercent))
-
-				if at then
-					-- Наверху он идёт по крыше обычной походкой — это второй отрезок плана.
-					pose = climb.leg == 2 and "walk" or "climb"
-					desired = at
-					facing, facingUp = direction, upVector
-					setVelocity(direction * rate * (1 - slowPercent))
-
-					local flatDirection = flat(direction)
-					if flatDirection.Magnitude > 1e-3 then
-						heading = flatDirection.Unit
-					end
-				else
-					-- Оказался по ту сторону. Маршрут пересчитывается от нового места: сохрани
-					-- мы старый, следующая его точка по-прежнему лежала бы в клетке преграды,
-					-- и жук полез бы через неё второй раз — теперь уже обратно.
-					climb = nil
-					dirty = true
-					-- Пересчёт обязан случиться СРАЗУ, а не когда подойдёт REPATH_INTERVAL:
-					-- до него cells[index] всё ещё указывает в клетку преграды, и жук, уже стоящий
-					-- по ту сторону, тут же начал бы лезть второй раз.
-					lastRepath = 0
-					setVelocity(Vector3.zero)
 				end
 			elseif confused then
 				-- Не стан: жук идёт с обычной (замедленной) скоростью, просто не туда. Клетку
@@ -1162,52 +1030,28 @@ local function moveThroughArena(enemy, enemyData, offset, onBreach, state)
 			-- Смещение идёт через desired, а значит проходит тем же Crowd.Resolve, что и шаг:
 			-- отброшенный жук не пролетает сквозь соседей и не проваливается в постройку.
 			--
-			-- На стене толчок не копится: место жука там задаёт перелезание (desired = точка
-			-- подъёма), и смещение пропадало бы за кадр, оставляя только дёрганье. Как грызущий,
-			-- лезущий держится за преграду.
-			-- Мягкого жука (Workspace.SoftCrowd) толкает сам решатель: атрибут он забирает
-			-- целиком в Crowd.Resolve и превращает в скорость, здесь его не трогаем.
+			-- Решатель толпы сам забирает атрибут Push целиком в Crowd.Resolve и превращает
+			-- его в скорость, здесь его не трогаем. На стене толчок не копится: место жука там
+			-- задаёт перелезание (desired = точка подъёма), и смещение пропадало бы за кадр.
 			local push = enemy:GetAttribute("Push")
 			if push and climb then
 				enemy:SetAttribute("Push", nil)
-			elseif push and not Crowd.IsSoft(enemy) then
-				if push.Magnitude > 0.05 then
-					-- Доля за кадр — через экспоненту: путь и скорость отыгрыша не зависят от FPS.
-					local applied = push * (1 - math.exp(-PUSH_DECAY * dt))
-					if applied.Magnitude > PUSH_STEP_MAX then
-						applied = applied.Unit * PUSH_STEP_MAX
-					end
-					desired += applied
-					enemy:SetAttribute("Push", push - applied)
-				else
-					enemy:SetAttribute("Push", nil)
-				end
 			end
 
 			-- Маршрут говорит, куда жук хочет; толкучка — куда он помещается на самом деле,
 			-- и на какой высоте: в тесноте он лезет соседу на спину (см. Crowd).
-			--
-			-- На преграде толкучки нет: толкать жука там некуда, и привёл его туда не маршрут,
-			-- а таймер перелезания. Но где он на самом деле, соседи знать обязаны (Crowd.Park).
 			-- Куда смотреть, механика может решить отдельно от того, куда идти: Щитоносец
 			-- держит щит к огню, Таран и Кислотник разворачиваются к цели, Кукольник — к жертве.
-			-- На стене, в разгоне и в стане взгляд не перехватывается.
+			-- В разгоне и в стане взгляд не перехватывается.
 			local look = heading
 			if state.face and not climb and not state.dash and not stunned then
 				look = state.face
 			end
 
-			local resolved = desired
+			-- Тела непроницаемы (см. Crowd): толкучка решает не только место, но и разворот —
+			-- длинный жук, довернувшись в тесноте, въехал бы головой или брюшком в соседа.
 			-- Наклон тела от толпы на точках: голова с тангажом и верх с креном (кувырок).
-			-- Старая толпа его не даёт — тогда кадр строится как раньше.
-			local tiltLook, tiltUp = nil, nil
-			if climb and not climb.soft then
-				Crowd.Park(enemy, resolved, facing)
-			else
-				-- Тела непроницаемы (см. Crowd): толкучка решает не только место, но и разворот —
-				-- длинный жук, довернувшись в тесноте, въехал бы головой или брюшком в соседа.
-				resolved, facing, tiltLook, tiltUp = Crowd.Resolve(enemy, desired, dt, look, bare, state.dash ~= nil)
-			end
+			local resolved, facing, tiltLook, tiltUp = Crowd.Resolve(enemy, desired, dt, look, bare, state.dash ~= nil)
 
 			-- Жук смотрит туда, куда идёт. Голова у модели по +Z, а LookVector в Roblox — это -Z,
 			-- поэтому кадр доворачивается на 180° — иначе жук шёл бы задом наперёд.
@@ -1760,18 +1604,16 @@ local function spawnEnemy(enemyType, offset, hpOverride, startPosition, setup)
 				-- тем, что у него было, плюс добивающий удар. Скорость уходит клиенту — туша
 				-- стартует с неё, точка, где тело легло, — в запись трупа (Corpses.Rest).
 				local fall = nil
-				if Crowd.IsSoft(enemy) then
-					local bodied = Corpses.HasBody(remains)
-					local push = nil
-					if bodied and from and fraction > 0 then
-						local away = Vector3.new(deathPoint.X - from.X, 0, deathPoint.Z - from.Z)
-						if away.Magnitude > 1e-3 then
-							push = (away.Unit + Vector3.yAxis * PhysicsFX.hit.lift).Unit
-								* PhysicsFX.hit.speed * math.min(fraction, 1.5)
-						end
+				local bodied = Corpses.HasBody(remains)
+				local push = nil
+				if bodied and from and fraction > 0 then
+					local away = Vector3.new(deathPoint.X - from.X, 0, deathPoint.Z - from.Z)
+					if away.Magnitude > 1e-3 then
+						push = (away.Unit + Vector3.yAxis * PhysicsFX.hit.lift).Unit
+							* PhysicsFX.hit.speed * math.min(fraction, 1.5)
 					end
-					fall = Crowd.Die(enemy, bodied, push)
 				end
+				fall = Crowd.Die(enemy, bodied, push)
 				local record = Corpses.Leave(enemy, {
 					fraction = fraction,
 					from = from,
@@ -1788,7 +1630,7 @@ local function spawnEnemy(enemyType, offset, hpOverride, startPosition, setup)
 						Corpses.Rest(record, position)
 					end)
 				end
-			elseif Crowd.IsSoft(enemy) then
+			else
 				Crowd.Die(enemy, false)
 			end
 

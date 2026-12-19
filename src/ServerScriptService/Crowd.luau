@@ -1,27 +1,20 @@
--- Толкучка жуков: столкновения врагов между собой и то, на чём жук стоит.
+-- Толпа жуков: живые тела в решателе на точках (CrowdSolver) и то, где жуку можно быть.
 --
--- Модель врага анкорнута и двигается через PivotTo (см. EnemySpawner), физики у неё нет —
--- а значит, не было и столкновений: волна шла одной кучей, жуки стояли внутри друг друга и
--- сливались в одно пятно. Включить вместо этого настоящую физику нельзя: снять якорь значит
--- отдать движение физическому движку, а ходят жуки по маршруту из A*.
+-- Модель врага анкорнута и двигается через PivotTo (см. EnemySpawner), физики у неё нет.
+-- Поэтому тело жука здесь — хребет из точек со скоростью и массой, который ведёт общий
+-- решатель: шары соседей не пересекаются, хребет держит форму, точки стоят на опоре, стенах и
+-- постройках. Про маршруты, волны и бой модуль не знает ничего: он только разводит тела и
+-- ставит пивот. Раскладка тела по точкам, связи и сон — в CrowdSolver.
 --
--- Поэтому коллизия здесь позиционная. Жук раз в кадр отдаёт точку, куда его ведёт маршрут,
--- и получает исправленную — с учётом соседей, края пола и построек. Про маршруты, волны и
--- бой модуль не знает ничего: он только разводит тела и ставит лапы.
+-- Маршрут (EnemySpawner) отдаёт желаемую точку, Resolve превращает её в желаемую скорость и
+-- возвращает решённый пивот, ход и наклон тела. Масса тела растёт с размером, если
+-- PhysicsFX.crowd.massBySize, поэтому крупный раздвигает мелких. Любой взрыв толкает живых
+-- (Crowd.Blast), а не только отдачу элемента через атрибут Push.
 --
--- По горизонтали тела непроницаемы: перекрытие снимается вбок, и группа сама расползается
--- по площади. Тело объёмное: от ступней (пивот минус lift) до верха спины (пивот плюс
--- полувысота), спина — купол над следом-капсулой.
---
--- Высота тела — только из лап. У жука столько лап, сколько у модели (FeetLayout), каждая
--- стоит в своей точке мира. Лапа, ушедшая от своего места под телом дальше шага, шагает:
--- встаёт на то, что под новой точкой, — пол или чужую спину, если до неё дотянуться. Лапа
--- не приклеена: сосед ушёл из-под неё — она срывается и ищет опору заново. Тело держится
--- на самом высоком уровне, лапы которого стоят вокруг его центра. Поэтому лапы на одном
--- соседе (сбоку, спереди) тело не поднимают, а на двух соседях с разных сторон —
--- поднимают: жук залезает на спины. Лап вокруг центра нет — жук падает.
---
--- Лапу не ставят на того, чьи лапы стоят на нас: пара «я на тебе, ты на мне» невозможна.
+-- По горизонтали тела непроницаемы: шар одного не входит в шар другого. Высота — тяжесть,
+-- пол, спины соседей и подъём по стенам построек. Границы пола, стены, постройки и стол
+-- проверяются и здесь, по центру тела (Fits, FindFree, softBound): пролезет ли жук под
+-- постройкой и найдётся ли место для появления.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
 local RunService = game:GetService("RunService")
@@ -38,100 +31,25 @@ local EnemyStructures = require(ServerScriptService:WaitForChild("EnemyStructure
 local EnemyBody = require(ReplicatedStorage:WaitForChild("EnemyBody"))
 -- Скорость разворота тела: капсула доворачивает ровно так же, как видимый корпус.
 local EnemyGait = require(ReplicatedStorage:WaitForChild("EnemyGait"))
--- Толпа на точках (план «Точечная физика жуков», шаг 1): решатель и его числа. Включается
--- атрибутом Workspace.SoftCrowd поверх PhysicsFX.crowd.enabled, решается при Crowd.Add.
+-- Толпа на точках (план «Точечная физика жуков»): решатель и его числа.
 local PhysicsFX = require(ReplicatedStorage:WaitForChild("PhysicsFX"))
 local CrowdSolver = require(ServerScriptService:WaitForChild("CrowdSolver"))
 local SOFT = PhysicsFX.crowd
 
--- Каждый снимает свою половину перекрытия: вторую снимет сосед на своём же кадре. Единица
--- вместо половины — это двойное исправление одной и той же пары, от него куча дрожит.
-local SEPARATION_SHARE = 0.5
-
--- Потолок расталкивания, studs/сек. Снимать глубокое перекрытие целиком за кадр —
--- это рывок-телепорт; с потолком (чуть меньше скорости жука, 15) видно именно толчок.
-local PUSH_SPEED = 12
-
--- Лапы. Шаг — доля высоты пивота (крупный жук шагает шире), лапа шагает, уйдя от своего
--- места под телом дальше шага, и срывается, растянувшись больше чем на OVERREACH шагов.
--- Новую точку лапа берёт с выносом вперёд по ходу (LEAD шага).
-local STRIDE = 0.6
-local OVERREACH = 1.8
-local LEAD = 0.5
--- Лапы шагают двумя группами по очереди (треногами), группа — раз в STEP_INTERVAL секунд.
-local STEP_INTERVAL = 0.12
--- Вниз лапа достаёт на LEG_REACH высот пивота, вверх — до верха своей спины.
-local LEG_REACH = 1.4
--- Толщина ступни, доля высоты пивота: в щель между телами уже неё лапа до пола не пролезает
--- и ложится на борт соседа. Поэтому в плотной давке лапы встают на соседей, а в просвете — на пол.
-local FOOT_RADIUS = 0.2
-
--- Лапы ниже уровня тела не больше чем на это тоже его держат.
-local FOOT_SLACK = 0.25
-
--- Место лапы под чужим телом — лапа подбирается к своему телу на эту долю.
-local TUCK = 0.6
-
--- На чужих спинах лапы поджимаются до этой доли высоты пивота (брюхо ложится на спину).
-local CROUCH = 0.5
-
--- Объёмы двух тел должны пересекаться по высоте хотя бы на столько, чтобы толкаться:
--- ступни стоящего сверху касаются спины нижнего, и это не столкновение.
+-- Объёмы двух тел должны пересекаться по высоте хотя бы на столько, чтобы толкаться
+-- (Fits/FindFree: проба места не встаёт в соседа, стоящего на другом уровне).
 local VERTICAL_TOLERANCE = 0.1
-
-local CLIMB_SPEED = 4 -- studs/сек вверх: тело поднимается за лапами
-local FALL_SPEED = 10 -- studs/сек вниз: опора ушла — жук падает заметно быстрее, чем лез
 
 local DEFAULT_RADIUS = 1.3 -- если у модели нет PrimaryPart и мерить нечего
 
--- Непроницаемость. Мягкое расталкивание выше разводит толпу красиво, но с потолком
--- скорости: быстрый шаг его пересиливал, и жуки въезжали друг в друга. Поэтому поверх
--- него жёсткое правило — шаг не имеет права сделать перекрытие двух тел глубже, чем
--- оно уже было (и глубже TOUCH_TOLERANCE). Уже существующее перекрытие (спавн в одной
--- точке, падение со спины) не отменяется рывком, а снимается мягким толчком.
-local TOUCH_TOLERANCE = 0.02 -- studs: касание, а не перекрытие
+-- Жёсткое ограничение границ: за столько проходов тело выводится из стены/постройки/стола.
 local HARD_ITERATIONS = 3
--- Как быстро (stud/сек) жёсткое ограничение съедает уже имеющееся перекрытие: старое
--- перекрытие не консервируется навсегда, а рассасывается, пока есть куда сдвинуться.
-local OVERLAP_RELAX_SPEED = 6
+-- Касание, а не перекрытие: проба места в Fits не считает касание въездом.
+local TOUCH_TOLERANCE = 0.02 -- studs: касание, а не перекрытие
 
 -- Запас к радиусу капсулы, studs: видимое тело вздрагивает и дышит вокруг маршрутной
 -- точки (EnemyGait: вздрагивание, дыхание) — без запаса соседи касались бы с перехлёстом.
-local BODY_CLEARANCE = 0.12 -- проходов выталкивания за кадр: сосед, вытолкнувший в третьего
-
--- Обгон. Упёршись в тело впереди себя, жук не просто встаёт в хвост, а берёт вбок
--- (доля перекрытия, переводимая в боковой шаг) — так волна идёт рядами, а не колонной
--- «нос в хвост». Сторона — та, где он и так чуть левее/правее соседа.
-local SIDESTEP_SHARE = 0.6
-local AHEAD_DOT = -0.3 -- нормаль перекрытия против хода сильнее этого — сосед впереди
-
--- Затор. Жук, который упёрся в того, кто впереди, и за кадр продвигается меньше
--- STUCK_PROGRESS того, что хотел, копит «застревание». Через STUCK_TIME (у каждого своё,
--- с разбросом — чтобы не отступали все разом) он сдаёт назад и вбок, прочь от тех, кто
--- его жмёт, BACKOFF_TIME секунд со скоростью BACKOFF_SPEED. Пробка в проёме (арка из тел,
--- развернувшийся поперёк жук) так рассыпается сама. Застрявший заодно протискивается:
--- ему можно войти в соседа на глубину до SQUEEZE, и разворот в тесноте перестаёт его запирать.
-local STUCK_PROGRESS = 0.3
-local STOPPED_SPEED = 1 -- studs/сек: передний медленнее этого — стоит, а не идёт
-local STUCK_TIME = 0.4
-local STUCK_SPREAD = 0.8
-local BACKOFF_TIME = 0.6
-local BACKOFF_SPEED = 2.5
-local SQUEEZE = 0.4
--- Доли направления отступа: назад от хода и вбок (к своей стороне).
-local BACKOFF_BACK = 0.3
-local BACKOFF_SIDE = 1
--- За идущим (а не стоящим) передним застревание засчитывается во столько раз дольше.
-local STUCK_FOLLOW = 3
--- Поворачиваясь вокруг своей оси, жук может войти в соседа на столько (см. Resolve).
-local TURN_SQUEEZE = 0.6
-
--- Запас к поиску соседей рядом, studs.
-local SUPPORT_MARGIN = 0.3
-
--- Лапы не стоят вокруг центра (жук на краю чужой спины) — тело сползает в сторону
--- лап, которым не на что встать, с этой скоростью.
-local SLIDE_SPEED = 6
+local BODY_CLEARANCE = 0.12
 
 local Crowd = {}
 
@@ -204,7 +122,7 @@ end
 -- Решатель толпы на точках (создаётся ниже, у groundAt) и снятие тела из него.
 -- Функции мягкой толпы объявлены здесь, а заданы ниже: им нужны groundAt и проверки границ.
 local solver
-local softEnabled, addSoft, resolveSoft, resolveRigid, noteRigid
+local addSoft, resolveSoft
 local function forgetSoft(record)
 	local b = record.soft
 	if b and solver then
@@ -509,7 +427,7 @@ end
 -- За кадр сдвигает не дальше BUILDING_PUSH_SPEED: перелёт в след, оставшийся с ходьбы
 -- по запасу, снимается за пару кадров, а не рывком.
 local BUILDING_SLACK = 0.25 -- studs: допустимое вдавливание, чтобы касание грызущего не дрожало
-local BUILDING_PUSH_SPEED = 40 -- studs/сек: больше расталкивания (PUSH_SPEED), чтобы толпа не вдавила
+local BUILDING_PUSH_SPEED = 40 -- studs/сек: чтобы толпа не вдавила тело в постройку рывком
 
 local function outOfBuildings(me, x, z, fx, fz, dt)
 	local footprints = Grid.Footprints()
@@ -612,28 +530,6 @@ local function penetration(me, x, z, fx, fz, other)
 	return reach - distance, nx / distance, nz / distance
 end
 
--- Лапы жука: где каждая стоит под телом в покое (ox — вбок, oz — вдоль хода, в осях модели)
--- и её группа шага. Расстановку снимает сборка модели (EnemyModel, атрибут FeetLayout:
--- "x,z,группа;..."); у модели без неё — шесть лап по бокам корпуса.
-local function readFeet(model, record)
-	local feet = {}
-	local layout = model:GetAttribute("FeetLayout")
-	if type(layout) == "string" then
-		for x, z, group in string.gmatch(layout, "([%-%d%.]+),([%-%d%.]+),(%d)") do
-			table.insert(feet, { ox = tonumber(x), oz = tonumber(z), group = tonumber(group) })
-		end
-	end
-	if #feet < 3 then
-		table.clear(feet)
-		local side = record.radius * 1.2
-		for i, along in { record.front, (record.front + record.back) / 2, record.back } do
-			table.insert(feet, { ox = side, oz = along, group = i % 2 + 1 })
-			table.insert(feet, { ox = -side, oz = along, group = (i + 1) % 2 + 1 })
-		end
-	end
-	return feet
-end
-
 -- Высота пивота над полом. Своя у модели (RideHeight, ставит EnemyModel), а не та, на какой
 -- жука выпустили: высыпавшиеся из Носителя, осколки и вылупившиеся появляются на высоте
 -- пивота родителя, севший Пеликан — на 1.5, и lift от этой точки держал их весь бой
@@ -679,27 +575,16 @@ function Crowd.Add(model)
 		z = position.Z,
 		fx = facing.X,
 		fz = facing.Z,
-		under = {}, -- [запись] = true: на ком стоит хоть одна лапа
-		stepClock = 0,
-		stepGroup = 1,
 	}
-	record.stride = math.max(0.3, record.lift * STRIDE)
-	record.footRadius = record.lift * FOOT_RADIUS
-	record.feet = readFeet(model, record)
-	-- Дальше этого от центра не торчат ни тело, ни лапы: грубый отсев соседей до точной проверки.
+	-- Дальше этого от центра не торчит тело: грубый отсев соседей до точной проверки.
 	record.extent = math.max(math.abs(record.front), math.abs(record.back)) + record.radius
-	for _, foot in record.feet do
-		record.extent = math.max(record.extent, math.sqrt(foot.ox * foot.ox + foot.oz * foot.oz) + record.stride)
-	end
 
 	maxExtent = math.max(maxExtent, record.extent)
 
 	table.insert(records, record)
 	byModel[model] = record
 	place(record)
-	if softEnabled() then
-		addSoft(record)
-	end
+	addSoft(record)
 	return record
 end
 
@@ -710,19 +595,6 @@ function Crowd.Remove(model)
 	end
 
 	forget(record)
-
-	-- Стоявшие на нём — падают. Ссылку надо снять сразу: иначе верхний ещё кадр висел бы
-	-- на высоте застреленного под ним.
-	for _, other in records do
-		if other.under[record] then
-			other.under[record] = nil
-			for _, foot in other.feet do
-				if foot.by == record then
-					foot.planted, foot.by = false, nil
-				end
-			end
-		end
-	end
 end
 
 -- Горизонтальное направление или nil, если его нет.
@@ -762,11 +634,6 @@ function Crowd.Park(model, position, facing)
 	if fx then
 		record.fx, record.fz = fx, fz
 	end
-	-- С чужой спины жук сошёл в тот же момент, когда полез на преграду.
-	table.clear(record.under)
-	for _, foot in record.feet do
-		foot.planted, foot.by = false, nil
-	end
 end
 
 -- Забывает всех разом — для рестарта забега (WaveRunner.clearArena сносит врагов пачкой,
@@ -785,8 +652,8 @@ function Crowd.CancelPending()
 	Crowd.epoch += 1
 end
 
--- Объём тела по высоте: от ступней до верха спины. Ступни — пивот минус lift (на сколько
--- пивот стоит над полом), верх — пивот плюс полувысота корпуса.
+-- Объём тела по высоте: от низа (пивот минус lift, на сколько пивот стоит над полом)
+-- до верха спины (пивот плюс полувысота корпуса).
 local function feetOf(record, y)
 	return (y or record.y) - record.lift
 end
@@ -795,20 +662,9 @@ local function topOf(record, y)
 	return (y or record.y) + record.top
 end
 
--- Стоит ли хоть одна лапа record на target (по прошлому кадру).
-local function restsOn(record, target)
-	return record.under ~= nil and record.under[target] == true
-end
-
--- Толкаются, только пока объёмы пересекаются по высоте. Ноги в объём входят: под брюхом
--- крупного жука мелкий не проходит, там его лапы. Но если лапы одного стоят на другом,
--- считается только корпус: лапы лежат на спине соседа, а не в нём, и тело над соседом
--- (брюхо выше его спины) с ним уже не сталкивается.
+-- Толкаются, только пока объёмы пересекаются по высоте: под брюхом крупного жука мелкий
+-- не проходит.
 local function overlapsVertically(me, y, other)
-	if restsOn(me, other) or restsOn(other, me) then
-		return (y or me.y) - me.bottom < topOf(other) - VERTICAL_TOLERANCE
-			and other.y - other.bottom < topOf(me, y) - VERTICAL_TOLERANCE
-	end
 	return feetOf(me, y) < topOf(other) - VERTICAL_TOLERANCE
 		and feetOf(other) < topOf(me, y) - VERTICAL_TOLERANCE
 end
@@ -827,15 +683,15 @@ local function groundAt(x, z)
 	return ConcreteFloor.HeightAt(x, z) + math.max(TowerDebris.HeightAt(x, z), EnemyStructures.HeightAt(x, z))
 end
 
--- ============ Толпа на точках (Workspace.SoftCrowd) ============
+-- ============ Толпа на точках ============
 --
--- Мягкий жук — тело решателя (CrowdSolver): хребет из шаров с положением и скоростью. Запись
--- толкучки у него та же, и x/y/z/fx/fz в ней держатся по решателю: старые жуки, FindFree,
--- Fits и турели видят его как обычного. Маршрут (EnemySpawner) не меняется: он по-прежнему
--- отдаёт желаемую точку, а Resolve превращает её в желаемую скорость и возвращает решённый
--- пивот. Решатель шагает один раз на всех — в первом Resolve кадра, по желаниям прошлого
--- кадра (отставание в кадр). Серверных лап у мягкого жука нет: высоту дают тяжесть, пол
--- и спины соседей.
+-- Жук — тело решателя (CrowdSolver): хребет из шаров с положением, скоростью и массой.
+-- Запись толкучки держится по решателю: x/y/z/fx/fz в ней обновляет frameTick, старые
+-- жуки, FindFree, Fits и турели видят его как обычного. Маршрут (EnemySpawner) не меняется:
+-- он по-прежнему отдаёт желаемую точку, а Resolve превращает её в желаемую скорость и
+-- возвращает решённый пивот. Решатель шагает один раз на всех — в первом Resolve кадра,
+-- по желаниям прошлого кадра (отставание в кадр). Серверных лап нет: высоту дают тяжесть,
+-- пол и спины соседей.
 
 -- Центр тела держится на полу арены и в коридоре (как у старой толкучки). Твёрдое —
 -- стены, мебель, постройки, стол — решатель держит сам, каждой точкой (шаг 3): карта
@@ -997,28 +853,27 @@ solver = CrowdSolver.new(SOFT, {
 	bound = softBound,
 })
 
-function softEnabled()
-	local flag = workspace:GetAttribute("SoftCrowd")
-	if flag == nil then
-		return SOFT.enabled == true
-	end
-	return flag == true
-end
-
 function addSoft(record)
+	-- Масса тела: базовая, а с massBySize — ещё и по площади тела. Крупный тяжелее,
+	-- мелкий легче: лёгкого толпа и взрыв отбрасывают заметнее.
+	local mass = SOFT.mass or 1
+	if SOFT.massBySize then
+		local size = (record.radius / SOFT.massRefRadius) ^ 2
+		mass *= math.clamp(size, SOFT.massMin, SOFT.massMax)
+	end
+	record.baseMass = mass
 	record.soft = solver:add(record, record.x, record.y, record.z, record.fx, record.fz,
-		record.radius, record.front, record.back, record.top, record.lift, SOFT.mass, record.bodyHeight)
+		record.radius, record.front, record.back, record.top, record.lift, mass, record.bodyHeight)
 	record.softX, record.softY, record.softZ = record.x, record.y, record.z
 end
 
 -- Отладка (Workspace.SoftCrowdDebug): шары на месте точек и строка в Output раз в
--- SOFT.debugEvery секунд — время старой и новой толпы рядом, чтобы сравнение было честным.
+-- SOFT.debugEvery секунд.
 local stats = {
-	frames = 0, softTime = 0, softWorst = 0, rigidTime = 0, rigidWorst = 0,
+	frames = 0, softTime = 0, softWorst = 0,
 	substeps = 0, contacts = 0, inside = 0, lastPrint = os.clock(),
 }
 local frameAt = nil -- time() кадра, в котором решатель уже шагнул
-local rigidFrame = 0 -- сколько старая толкучка потратила в текущем кадре
 local debugFolder = nil
 local debugParts = {}
 
@@ -1117,16 +972,15 @@ local function printStats()
 		end
 	end
 	print(("[Толпа] точки: тел %d (трупов %d, точек %d), подшагов/кадр %.1f, контактов/подшаг %.0f, кадр %.2f мс (худший %.2f)"
-		.. " · старая: тел %d, кадр %.2f мс (худший %.2f) · в твёрдом дольше %.0f с: %d"):format(
+		.. " · в твёрдом дольше %.0f с: %d"):format(
 		softBodies, softDead, softPoints, stats.substeps / frames, stats.contacts / math.max(stats.substeps, 1),
 		stats.softTime / frames * 1000, stats.softWorst * 1000,
-		#records - (softBodies - softDead), stats.rigidTime / frames * 1000, stats.rigidWorst * 1000,
 		SOFT.insideAlarm, stats.inside))
-	stats.frames, stats.softTime, stats.softWorst, stats.rigidTime, stats.rigidWorst = 0, 0, 0, 0, 0
+	stats.frames, stats.softTime, stats.softWorst = 0, 0, 0
 	stats.substeps, stats.contacts = 0, 0
 end
 
--- Начало нового кадра: подвести итог старой толкучки за прошлый кадр, шагнуть решателем.
+-- Начало нового кадра: шагнуть решателем.
 local function frameTick(dt)
 	local now = time()
 	if now == frameAt then
@@ -1136,9 +990,6 @@ local function frameTick(dt)
 	frameAt = now
 
 	stats.frames += 1
-	stats.rigidTime += rigidFrame
-	stats.rigidWorst = math.max(stats.rigidWorst, rigidFrame)
-	rigidFrame = 0
 
 	if solver.count > 0 then
 		debug.profilebegin("CrowdSolver")
@@ -1204,11 +1055,6 @@ local function frameTick(dt)
 		debugFolder = nil
 		table.clear(debugParts)
 	end
-end
-
-function noteRigid(spent)
-	frameTick(0)
-	rigidFrame += spent
 end
 
 -- Трупы лежат в решателе и тогда, когда живых, которые его шагают (Resolve), уже нет:
@@ -1350,82 +1196,6 @@ function Crowd.TossVelocity(from, to, height)
 	return Vector3.new(vx, vy, vz)
 end
 
--- Куда встанет лапа в точке (x, z) у тела на высоте bodyY: высота и сосед, на котором
--- она стоит (nil — пол), или nil, если опоры нет. Лапа встаёт на самое верхнее, что под
--- точкой: чужое тело закрывает пол под собой. Выше своей спины лапа не тянется (тогда
--- точка занята телом, до которого не достать), ниже LEG_REACH — не достаёт.
-local function footing(me, x, z, bodyY, nearby)
-	local top, by = nil, nil
-	for _, other in nearby do
-		-- Тот, чьё брюхо выше нашего пивота, — над нами (стоит у нас на спине или проходит
-		-- поверху): пол под лапой он не закрывает.
-		if other.model.Parent and not restsOn(other, me) and other.y - other.bottom <= bodyY then
-			local shell = shellTop(other, x, z, me.footRadius)
-			if shell and (not top or shell > top) then
-				top, by = shell, other
-			end
-		end
-	end
-	local lowest = bodyY - me.lift * LEG_REACH
-	if top then
-		if top <= bodyY + me.top and top >= lowest then
-			return top, by
-		end
-		return nil
-	end
-	local ground = groundAt(x, z)
-	if ground >= lowest then
-		return ground, nil
-	end
-	return nil
-end
-
--- Лапы из первых count стоят на двух разных соседях, и среди них есть лапы по обе стороны
--- от оси тела (rightX, rightZ — вбок). Так жук упирается в две спины перед собой или с
--- боков и лезет на них, хотя ещё не стоит над ними целиком.
-local function onTwo(feet, count, cx, cz, rightX, rightZ)
-	local first, second = nil, false
-	local left, right = false, false
-	for i = 1, count do
-		local foot = feet[i]
-		if foot.by then
-			if not first then
-				first = foot.by
-			elseif foot.by ~= first then
-				second = true
-			end
-			local side = (foot.x - cx) * rightX + (foot.z - cz) * rightZ
-			left = left or side < 0
-			right = right or side > 0
-		end
-	end
-	return second and left and right
-end
-
--- Стоят ли точки вокруг центра (cx, cz): центр внутри их выпуклой оболочки, то есть
--- между соседними по углу точками нет разрыва в пол-оборота и больше.
-local angles = {}
-local function surrounds(points, count, cx, cz)
-	if count < 3 then
-		return false
-	end
-	table.clear(angles)
-	for i = 1, count do
-		local point = points[i]
-		local dx, dz = point.x - cx, point.z - cz
-		if dx * dx + dz * dz < 1e-4 then
-			return true -- лапа прямо под центром
-		end
-		table.insert(angles, math.atan2(dz, dx))
-	end
-	table.sort(angles)
-	local gap = angles[1] + 2 * math.pi - angles[#angles]
-	for i = 2, #angles do
-		gap = math.max(gap, angles[i] - angles[i - 1])
-	end
-	return gap < math.pi - 0.05
-end
-
 -- Встанет ли ещё не зарегистрированное тело в точку, ни в кого не въехав. Появиться
 -- внутри соседа значило бы начать жизнь с перекрытием, которое потом снимается мягким
 -- толчком секундами — ровно то, чего быть не должно.
@@ -1490,6 +1260,46 @@ function Crowd.FindFree(model, position)
 	return nil
 end
 
+-- Взрыв толкает живых жуков: каждый в радиусе получает скорость от центра, обратно
+-- пропорциональную своей массе (крупный сдвигается чуть, мелкий летит). Грызущий и Таран
+-- держатся сами (тяжесть в решателе), отдельной блокировки нет. Трупы не трогаются: их
+-- разносит прежний Effects/Corpses.
+function Crowd.Blast(center, radius, power)
+	power = power or 1
+	if not center or not radius or radius <= 0 or power <= 0 then
+		return
+	end
+	for _, record in records do
+		local b = record.soft
+		if b and not record.corpse then
+			local dx, dz = record.x - center.X, record.z - center.Z
+			local distance = math.sqrt(dx * dx + dz * dz)
+			if distance < radius then
+				local falloff = 1 - distance / radius
+				local nx, nz
+				if distance > 1e-3 then
+					nx, nz = dx / distance, dz / distance
+				else
+					local angle = math.random() * 2 * math.pi
+					nx, nz = math.cos(angle), math.sin(angle)
+				end
+				local mass = (record.baseMass or 1) * (solver.heavy[b] or 1)
+				local reach = SOFT.blastDistance * power * falloff
+				if reach > 1e-3 then
+					local rawVh = CrowdSolver.knockVelocity(SOFT, reach)
+					local vh = math.min(rawVh / mass, SOFT.maxSpeed)
+					local vy = math.min(vh * SOFT.blastLift, SOFT.maxSpeed * 0.5)
+					local spin = 0
+					if vh > SOFT.tumbleFrom then
+						spin = (vh - SOFT.tumbleFrom) * SOFT.tumble * (math.random() < 0.5 and -1 or 1)
+					end
+					solver:knock(b, nx * vh, vy, nz * vh, spin)
+				end
+			end
+		end
+	end
+end
+
 -- Куда жук на самом деле помещается. desired — точка, куда его ведёт маршрут (только XZ имеют
 -- значение), facing — куда он хочет смотреть. Возвращается точка с учётом соседей, границ
 -- и построек — вместе с высотой (по Y жуком распоряжается толкучка: стоять он может и на
@@ -1497,10 +1307,9 @@ end
 -- его в соседа, жук остаётся как стоял.
 --
 -- bare — см. occupied: жук упёрся грызть постройку и может встать вплотную к её следу.
+-- ram — Таран в разгоне (тяжелее для толпы).
 --
--- Незарегистрированный жук проходит насквозь, как и раньше: модуль ни на кого не обязателен.
--- У мягкого жука (Workspace.SoftCrowd) третье и четвёртое значение — голова с тангажом
--- и верх с креном для кадра жука; ram — Таран в разгоне (только мягкой толпе).
+-- У жука третье и четвёртое значение — голова с тангажом и верх с креном для кадра жука.
 function Crowd.Resolve(model, desired, dt, facing, bare, ram)
 	local me = byModel[model]
 	if not me then
@@ -1509,420 +1318,7 @@ function Crowd.Resolve(model, desired, dt, facing, bare, ram)
 	if me.soft then
 		return resolveSoft(me, desired, dt, facing, bare, ram)
 	end
-	local started = os.clock()
-	local position, turned = resolveRigid(me, desired, dt, facing, bare)
-	noteRigid(os.clock() - started)
-	return position, turned
-end
-
--- Старая толкучка: одна капсула на жука, правила вместо физики (см. шапку).
-function resolveRigid(me, desired, dt, facing, bare)
-
-	local fx, fz = flatUnit(facing)
-	if not fx then
-		fx, fz = me.fx, me.fz
-	else
-		-- Разворот — с той же скоростью, что у видимого тела (EnemyGait.TurnStep). Мгновенный
-		-- разворот капсулы при медленном развороте корпуса пускал брюшко в соседа на повороте.
-		local angle = math.atan2(me.fx * fz - me.fz * fx, me.fx * fx + me.fz * fz)
-		local turn = EnemyGait.TurnStep(angle, dt)
-		if math.abs(angle) > turn then
-			local a = math.sign(angle) * turn
-			local c, s = math.cos(a), math.sin(a)
-			fx, fz = c * me.fx - s * me.fz, s * me.fx + c * me.fz
-		end
-	end
-
-	local pushX, pushZ = 0, 0
-	local blockedAhead = false -- упёрся в того, кто впереди (а не задет сбоку или сзади)
-	local blockedByStopped = false -- ...и тот впереди сам стоит
-	local pressX, pressZ = 0, 0 -- куда его выдавливают соседи
-
-	-- Соседи, с которыми тело обязано не пересекаться, и насколько они пересекаются уже.
-	-- nearby — все, кто рядом: лапа может встать на любого из них.
-	local solid, allowed, standing, nearby = {}, {}, {}, {}
-
-	for _, other in around(desired.X, desired.Z, me.extent + maxExtent + SUPPORT_MARGIN) do
-		if not other.model.Parent then
-			-- Жук мог умереть между кадрами (горение, снаряд) — тогда запись снимает его
-			-- собственный поток. Эта же проверка закрывает щель в один кадр между смертью
-			-- и снятием: расталкиваться об убитого никто не должен.
-			forget(other)
-		elseif other ~= me then
-			local cx, cz = desired.X - other.x, desired.Z - other.z
-			local near = me.extent + other.extent + SUPPORT_MARGIN
-			if cx * cx + cz * cz < near * near then
-				table.insert(nearby, other)
-
-				if overlapsVertically(me, me.y, other) then
-					local overlap, nx, nz = penetration(me, desired.X, desired.Z, fx, fz, other)
-					table.insert(solid, other)
-					-- Нормаль берётся из того, где мы СТОИМ (уже разведённые прошлым кадром),
-					-- а не из desired: шаг быстрого соседа бывает крупнее щели, и нормаль от
-					-- desired перевернулась бы — толчок достроил бы проскок насквозь.
-					local current, cnx, cnz = penetration(me, me.x, me.z, me.fx, me.fz, other)
-					standing[other] = math.max(TOUCH_TOLERANCE, current)
-					allowed[other] = math.max(TOUCH_TOLERANCE, current - OVERLAP_RELAX_SPEED * dt)
-
-					if overlap > 0 then
-						if current > 0 then
-							nx, nz = cnx, cnz
-						end
-
-						pushX += nx * overlap * SEPARATION_SHARE
-						pushZ += nz * overlap * SEPARATION_SHARE
-						pressX += nx
-						pressZ += nz
-
-						-- Упёрся в того, кто впереди, — берёт вбок, а не встаёт в хвост.
-						if nx * fx + nz * fz < AHEAD_DOT then
-							-- Затор — когда впереди стоят. За идущим впереди жук идёт следом и
-							-- отступает, только если не продвинулся втрое дольше: иначе группа
-							-- толкалась бы на месте (плейтест: «стоят и что-то обсуждают»).
-							blockedAhead = true
-							if (other.advance or 0) < STOPPED_SPEED then
-								blockedByStopped = true
-							end
-							local sideX, sideZ = -fz, fx
-							local offset = (desired.X - other.x) * sideX + (desired.Z - other.z) * sideZ
-							local side = offset > 0.05 and 1 or offset < -0.05 and -1 or (me.id % 2 == 0 and 1 or -1)
-							pushX += sideX * side * overlap * SIDESTEP_SHARE
-							pushZ += sideZ * side * overlap * SIDESTEP_SHARE
-						end
-					end
-				end
-			end
-		end
-	end
-
-	local pushLength = math.sqrt(pushX * pushX + pushZ * pushZ)
-	local limit = PUSH_SPEED * dt
-	if pushLength > limit then
-		pushX, pushZ = pushX / pushLength * limit, pushZ / pushLength * limit
-	end
-
-	-- Прошлым кадром лапы не стояли вокруг центра — тело сползает с края.
-	if me.slideX then
-		pushX += me.slideX * SLIDE_SPEED * dt
-		pushZ += me.slideZ * SLIDE_SPEED * dt
-	end
-
-	-- Застрявший протискивается: соседа можно продавить чуть глубже.
-	local backing = (me.backoff or 0) > 0
-	if backing or (me.stuck or 0) > STUCK_TIME then
-		for _, other in solid do
-			allowed[other] = math.max(allowed[other], SQUEEZE)
-			standing[other] = math.max(standing[other], SQUEEZE)
-		end
-	end
-
-	-- Жёсткое выталкивание: сколько бы ни пересилил шаг, тело встаёт вплотную к соседу,
-	-- а не в него.
-	local x, z = desired.X + pushX, desired.Z + pushZ
-	if backing then
-		-- Отступая, жук не идёт по маршруту, а сдаёт прочь от затора.
-		me.backoff -= dt
-		x = me.x + pushX + me.backoffX * BACKOFF_SPEED * dt
-		z = me.z + pushZ + me.backoffZ * BACKOFF_SPEED * dt
-	end
-	for _ = 1, HARD_ITERATIONS do
-		local moved = false
-		for _, other in solid do
-			local overlap, nx, nz = penetration(me, x, z, fx, fz, other)
-			local excess = overlap - allowed[other]
-			if excess > 0 then
-				x += nx * (excess + 1e-3)
-				z += nz * (excess + 1e-3)
-				moved = true
-			end
-		end
-		if not moved then
-			break
-		end
-	end
-
-	-- В стену и в постройку толкучка не толкает. Оси проверяются по отдельности: прижатый
-	-- к стене жук съезжает вдоль неё, а не застревает целиком из-за одной запертой оси.
-	--
-	-- Если жук уже стоит ВНУТРИ постройки (её возвели вокруг него), проверка
-	-- снимается совсем: иначе она бы его там и заперла, вместо того чтобы вытолкнуть.
-	-- Именно внутри, а не «вплотную»: второе в узком проходе происходит со всяким вторым.
-	local homeX, homeZ = clampXZ(desired.X, desired.Z)
-	local caged = insideBuilding(homeX, homeZ)
-
-	x, z = clampXZ(x, z)
-	-- Телом в стену и мебель за краем пола — нет (insideWalls). В коридоре за дверью — не здесь:
-	-- там бока держит clampXZ.
-	if not offFloor(me.x, me.z) and not offFloor(x, z) then
-		x, z = insideWalls(me, x, z, fx, fz)
-	end
-	if not caged and occupied(x, homeZ, me, bare) then
-		x = homeX
-	end
-
-	if not caged and occupied(x, z, me, bare) then
-		z = homeZ
-	end
-
-	-- Шаг, который сам по себе ведёт В постройку (отдача, взрыв, притяжение: desired = позиция плюс
-	-- толчок, а толчок построек не знает), проверки выше не останавливают: они откатывают ось
-	-- к homeX/homeZ, то есть к тому же desired, и caged при этом считается по нему же — жуки,
-	-- особенно лёгкий Мини, пролетали сквозь платформы. Здесь откат — к прошлой позиции, а «внутри»
-	-- считается по ней же: кто уже стоит в следе (возведён вокруг, подлаз, крыша) — не трогаем.
-	-- Только настоящий след (Grid.GetOccupant), без запаса на тело: запас жук держит выше и мог
-	-- уже стоять в нём, а на шаг в запасе откат вставал бы насмерть.
-	local inside = insideBuilding(me.x, me.z)
-	if not inside then
-		if occupied(x, me.z, me, true) then
-			x = me.x
-		end
-		if occupied(x, z, me, true) then
-			z = me.z
-		end
-	end
-
-	-- Телом в постройку тоже нет (см. outOfBuildings): центр проверен выше, а капсула — здесь.
-	if not inside then
-		x, z = outOfBuildings(me, x, z, fx, fz, dt)
-	end
-
-	-- Внутрь стола — тоже нет (см. outOfTable).
-	x, z = outOfTable(me, x, z, fx, fz)
-
-	-- Стена могла вернуть тело в соседа. Тогда шаг не делается: жук остаётся на прошлой
-	-- позиции (она заведомо допустима: allowed считан из неё). Разворот вокруг своей оси
-	-- делается и в тесноте (решение автора: развернувшийся поперёк проёма жук стоял поперёк
-	-- навсегда): поворачиваясь, жук может войти в соседа до TURN_SQUEEZE, а перекрытие
-	-- потом снимает расталкивание. Глубже — довернётся на следующих кадрах, когда соседи
-	-- расступятся.
-	local pinned = false -- шаг отменён: жук зажат со всех сторон
-	for _, other in solid do
-		if penetration(me, x, z, fx, fz, other) > standing[other] + 1e-3 then
-			x, z = me.x, me.z
-			pinned = true
-			break
-		end
-	end
-	if fx ~= me.fx or fz ~= me.fz then
-		for _, other in solid do
-			local depth = penetration(me, x, z, fx, fz, other)
-			if depth > math.max(standing[other], TURN_SQUEEZE) + 1e-3 then
-				fx, fz = me.fx, me.fz
-				break
-			end
-		end
-	end
-
-	-- Застревание копится, пока жук упёрся в переднего и почти не двигается к цели.
-	local wantX, wantZ = desired.X - me.x, desired.Z - me.z
-	local want = math.sqrt(wantX * wantX + wantZ * wantZ)
-	if not backing and want > 1e-3 then
-		local progress = ((x - me.x) * wantX + (z - me.z) * wantZ) / want
-		-- Зажатый с боков (шаг отменён) — тоже застрял: раньше жук, стиснутый в проёме
-		-- теми, кто стоит по бокам, стоял там навсегда — впереди у него никого не было.
-		if (blockedAhead or pinned) and progress < want * STUCK_PROGRESS then
-			me.stuck = (me.stuck or 0) + dt
-		else
-			me.stuck = math.max(0, (me.stuck or 0) - dt * 2)
-		end
-		me.stuckLimit = me.stuckLimit or STUCK_TIME + math.random() * STUCK_SPREAD
-		if me.stuck >= me.stuckLimit * ((blockedByStopped or pinned) and 1 or STUCK_FOLLOW) then
-			-- Назад от хода, прочь от тех, кто жмёт, и чуть вбок — на свою сторону.
-			local side = me.id % 2 == 0 and 1 or -1
-			local bx = -fx * BACKOFF_BACK + pressX - fz * side * BACKOFF_SIDE
-			local bz = -fz * BACKOFF_BACK + pressZ + fx * side * BACKOFF_SIDE
-			local length = math.sqrt(bx * bx + bz * bz)
-			if length > 1e-3 then
-				me.backoff = BACKOFF_TIME
-				me.backoffX, me.backoffZ = bx / length, bz / length
-			end
-			me.stuck = 0
-			me.stuckLimit = nil
-		end
-	end
-
-	-- Лапы. Каждая стоит в своей точке мира, пока может: опора под ней на месте, и тело
-	-- не утащило её дальше OVERREACH шагов.
-	local rightX, rightZ = fz, -fx -- ось X модели в мире (вперёд — ось Z, голова)
-	local moveX, moveZ = x - me.x, z - me.z
-	local moved = math.sqrt(moveX * moveX + moveZ * moveZ)
-	if moved > 1e-4 then
-		moveX, moveZ = moveX / moved, moveZ / moved
-	else
-		moveX, moveZ = 0, 0
-	end
-	me.stepClock += dt
-	local stepGroup = nil
-	if me.stepClock >= STEP_INTERVAL then
-		me.stepClock = 0
-		me.stepGroup = me.stepGroup == 1 and 2 or 1
-		stepGroup = me.stepGroup
-	end
-
-	local under = me.under
-	table.clear(under)
-	for _, foot in me.feet do
-		local homeX = x + rightX * foot.ox + fx * foot.oz
-		local homeZ = z + rightZ * foot.ox + fz * foot.oz
-		local away = 0
-
-		if foot.planted then
-			if foot.by then
-				-- Лапа на соседе: держит, пока он под ней. Ушёл, умер или сам встал на нас —
-				-- лапа срывается.
-				local shell = foot.by.model.Parent and not restsOn(foot.by, me)
-					and shellTop(foot.by, foot.x, foot.z, me.footRadius)
-				if shell then
-					foot.y = shell
-				else
-					foot.planted, foot.by = false, nil
-				end
-			end
-			away = math.sqrt((foot.x - homeX) ^ 2 + (foot.z - homeZ) ^ 2)
-			if away > me.stride * OVERREACH then
-				foot.planted, foot.by = false, nil
-			end
-		end
-
-		-- Шагает сорванная лапа — сразу, а отставшая — в черёд своей группы.
-		if not foot.planted or (away > me.stride and foot.group == stepGroup) then
-			local tx = homeX + moveX * me.stride * LEAD
-			local tz = homeZ + moveZ * me.stride * LEAD
-			local height, by = footing(me, tx, tz, me.y, nearby)
-			if not height then
-				tx, tz = homeX, homeZ
-				height, by = footing(me, tx, tz, me.y, nearby)
-			end
-			if not height then
-				-- Место лапы занято чужим телом, до которого не дотянуться, — лапа
-				-- подбирается ближе к своему телу.
-				tx = x + (homeX - x) * TUCK
-				tz = z + (homeZ - z) * TUCK
-				height, by = footing(me, tx, tz, me.y, nearby)
-			end
-			if height then
-				foot.planted, foot.x, foot.y, foot.z, foot.by = true, tx, height, tz, by
-			else
-				foot.planted, foot.by = false, nil
-			end
-		end
-
-		if foot.planted and foot.by then
-			under[foot.by] = true
-		end
-	end
-
-	-- Тело держится на самом высоком уровне, лапы которого (вместе с теми, что выше) стоят
-	-- вокруг центра или стоят на двух соседях по разные борта (onTwo). Лапы выше уровня
-	-- поджаты: лапы на одном соседе тело не поднимают, а на двух — поднимают, и жук лезет
-	-- им на спины. Таких лап нет — тело падает.
-	local planted = {}
-	local function findLevel()
-		table.clear(planted)
-		for _, foot in me.feet do
-			if foot.planted then
-				table.insert(planted, foot)
-			end
-		end
-		table.sort(planted, function(a, b)
-			return a.y > b.y
-		end)
-		for i, foot in planted do
-			local count = i
-			while planted[count + 1] and planted[count + 1].y >= foot.y - FOOT_SLACK do
-				count += 1
-			end
-			if surrounds(planted, count, x, z) or onTwo(planted, count, x, z, rightX, rightZ) then
-				local onBacks = false
-				for k = 1, count do
-					onBacks = onBacks or planted[k].by ~= nil
-				end
-				return foot.y, onBacks
-			end
-		end
-		return nil, false
-	end
-	local level, onBacks = findLevel()
-	if not level then
-		-- Лапы отстали по одну сторону (тело толкнули вбок, оно сдало назад) — жук не падает,
-		-- а переставляет все лапы на свои места разом и смотрит ещё раз. Падает, только если
-		-- и под своими местами лапам не на что встать.
-		table.clear(under)
-		for _, foot in me.feet do
-			local fx0 = x + rightX * foot.ox + fx * foot.oz
-			local fz0 = z + rightZ * foot.ox + fz * foot.oz
-			local height, by = footing(me, fx0, fz0, me.y, nearby)
-			if height then
-				foot.planted, foot.x, foot.y, foot.z, foot.by = true, fx0, height, fz0, by
-				if by then
-					under[by] = true
-				end
-			else
-				foot.planted, foot.by = false, nil
-			end
-		end
-		level, onBacks = findLevel()
-	end
-
-	me.slideX, me.slideZ = nil, nil
-	local y = me.y
-	if level then
-		local targetY = level + me.lift
-		-- Садится, только если и правда на спинах, а не на полу с лапой на соседе.
-		if onBacks and level > groundAt(x, z) + FOOT_SLACK then
-			-- На чужих спинах жук не стоит на вытянутых лапах, а садится: лапы поджимаются,
-			-- пока брюхо не ляжет на спину под ним (или пока не поджаты до CROUCH).
-			local rest = level + me.lift * CROUCH
-			local middle = (me.front + me.back) / 2
-			for _, along in { middle, me.front, me.back } do
-				local px, pz = x + fx * along, z + fz * along
-				for _, other in nearby do
-					if other.model.Parent and not restsOn(other, me) then
-						local shell = shellTop(other, px, pz)
-						if shell then
-							rest = math.max(rest, shell + me.bottom)
-						end
-					end
-				end
-			end
-			targetY = math.min(targetY, rest)
-		end
-		if y < targetY then
-			y = math.min(targetY, y + CLIMB_SPEED * dt)
-		elseif y > targetY then
-			y = math.max(targetY, y - FALL_SPEED * dt)
-		end
-	else
-		-- Опоры вокруг центра нет: падает и сползает прочь от лап, которые ещё на чём-то стоят.
-		y -= FALL_SPEED * dt
-		local cx, cz = 0, 0
-		for _, foot in planted do
-			cx += foot.x - x
-			cz += foot.z - z
-		end
-		local length = math.sqrt(cx * cx + cz * cz)
-		if length > 1e-3 then
-			me.slideX, me.slideZ = -cx / length, -cz / length
-		end
-	end
-	-- Ниже пола тело не проваливается: брюхом лежит на земле.
-	me.groundY = groundAt(x, z) + me.lift
-	y = math.max(y, me.groundY - me.lift + me.bottom)
-
-	-- С какой скоростью жук продвигается туда, куда хочет (а не дёргается толчками вбок), —
-	-- по ней задние решают, идёт он или стоит (см. STOPPED_SPEED).
-	if dt > 1e-4 then
-		local advance = 0
-		if want > 1e-3 then
-			advance = math.max(0, ((x - me.x) * wantX + (z - me.z) * wantZ) / want) / dt
-		end
-		me.advance = me.advance and me.advance + (advance - me.advance) * math.clamp(dt * 4, 0, 1) or advance
-	end
-
-	me.x, me.y, me.z = x, y, z
-	me.fx, me.fz = fx, fz
-	place(me)
-	return Vector3.new(x, y, z), Vector3.new(fx, 0, fz)
+	return desired, facing
 end
 
 return Crowd

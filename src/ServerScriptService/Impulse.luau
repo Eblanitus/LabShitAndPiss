@@ -8,8 +8,8 @@
 -- Hit (вздрагивание от попадания) клиент делает сам по падению HP и атрибуту HitFrom —
 -- отдельного сообщения на каждое попадание не нужно.
 --
--- Жуки физикой не двигаются (их ведёт маршрут) — смещение от отдачи по-прежнему делает
--- EnemySpawner через атрибут Push. Персонажи игроков не толкаются: ими владеет клиент.
+-- Живых жуков ведёт толпа на точках (Crowd) — взрыв толкает их через Crowd.Blast, а отдача
+-- и притяжение по-прежнему идут атрибутом Push. Персонажи игроков не толкаются: ими владеет клиент.
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
@@ -18,6 +18,7 @@ local PhysicsFX = require(ReplicatedStorage:WaitForChild("PhysicsFX"))
 local Loose = require(ReplicatedStorage:WaitForChild("Loose"))
 local Effects = require(ReplicatedStorage:WaitForChild("Effects"))
 local Corpses = require(script.Parent:WaitForChild("Corpses"))
+local Crowd = require(script.Parent:WaitForChild("Crowd"))
 local EnemyFXRemote = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("EnemyFX")
 
 local Impulse = {}
@@ -42,6 +43,7 @@ function Impulse.Blast(center, radius, power)
 
 	local reach = Loose.BlastReach(radius)
 	Corpses.Touch(center, reach) -- хрупкие трупы лопаются от ударной волны
+	Crowd.Blast(center, radius, power) -- живых жуков толкает толпа на точках
 	-- Незакреплённые серверные сборки; персонажи игроков — нет: ими владеет клиент.
 	Loose.Blast(Loose.AroundInBounds(center, reach, isCharacter), center, radius, power)
 end

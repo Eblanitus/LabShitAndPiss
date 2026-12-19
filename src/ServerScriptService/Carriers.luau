@@ -34,6 +34,7 @@ local LabTable = require(ServerScriptService:WaitForChild("LabTable"))
 local TableDigest = require(ServerScriptService:WaitForChild("TableDigest"))
 local EconomyModels = require(ServerScriptService:WaitForChild("EconomyModels"))
 local Targeting = require(ServerScriptService:WaitForChild("Targeting"))
+local Impulse = require(ServerScriptService:WaitForChild("Impulse"))
 
 local towersFolder = Workspace:WaitForChild("Towers")
 
@@ -773,6 +774,7 @@ local function strikeDrone(drone)
 			end
 		end
 		spawnBlast(position, elementData.color)
+		Impulse.Blast(position, Economy.carrierBlastRadius)
 	end
 
 	if station and bay then
