@@ -78,7 +78,7 @@ local Corpses = {}
 -- которые ничего не считают и не двигаются.
 local MAX_CORPSES = 60
 
--- Сколько луж и лепёшек останков (давит, плавит, растворяет, тает, болото): каждая — модель
+-- Сколько луж и пятен останков (плавит, растворяет, тает, болото): каждая — модель
 -- из нескольких плоских деталей. Кровь считается отдельно, по деталям (BloodFX).
 local MAX_STAINS = 120
 
@@ -87,8 +87,7 @@ local MAX_STAINS = 120
 local DEATH_FADE = 0.5
 local DEATH_COLOR = BugPalette.Dead
 
--- Плоские детали останков на полу (лепёшка, след волочения): толщина и зазор над полом.
-local BLOOD_THICKNESS = 0.06 -- studs: пятно плоское, но не нулевое — иначе мерцает с полом
+-- Плоские детали останков на полу (пятно, след волочения): зазор над полом.
 local BLOOD_LIFT = 0.03 -- studs над полом: тот же зазор против z-fighting
 
 -- Живые останки в порядке появления: самый старый — первый в списке.
@@ -124,11 +123,16 @@ end
 -- Всё ниже грани уходило в пол — жалоба автора «конечности трупов проходят сквозь пол».
 -- Коробка, а не коллизии самих лап: тонкие лапы цепляются за всё и дёргают тушу (см. ниже).
 -- Конечность ли деталь (лапа, усик, жвала) — по имени её или её предков внутри трупа.
+local function isLimbName(name)
+	return name:match("^leg_") ~= nil or name:match("^Leg%d") ~= nil
+		or name:match("^antenna_") ~= nil or name:match("^mandible_") ~= nil
+end
+
 local function isLimb(part, model)
 	local node = part
 	while node and node ~= model do
 		local name = node.Name
-		if name:match("^leg_") or name:match("^Leg%d") or name:match("^antenna_") or name:match("^mandible_") then
+		if isLimbName(name) then
 			return true
 		end
 		node = node.Parent
@@ -425,6 +429,87 @@ local function detachPiece(corpse, group, bodyCenter, from, fraction, scale, flo
 	Loose.Track(piece, "gore")
 end
 
+-- Раздавленный («crush»): туша остаётся обычным трупом, но конечность, принявшая удар,
+-- исчезает с него без отлетевшей физической лапы; на месте крепления — брызги крови.
+local function destroyHitLimb(corpse, bodyCenter, from, scale, floorY)
+	local plan = PhysicsFX.gore
+	local limbs = {}
+	for _, item in corpse:GetDescendants() do
+		if (item:IsA("Model") or item:IsA("BasePart")) and isLimbName(item.Name) then
+			local node, nested = item.Parent, false
+			while node and node ~= corpse do
+				if isLimbName(node.Name) then
+					nested = true
+					break
+				end
+				node = node.Parent
+			end
+			if not nested then
+				table.insert(limbs, item)
+			end
+		end
+	end
+	if #limbs == 0 then
+		return
+	end
+
+	local function limbPos(limb)
+		return limb:IsA("Model") and limb:GetPivot().Position or limb.Position
+	end
+
+	local target, bestDot, bestDist = nil, -math.huge, math.huge
+	if from then
+		local aim = Vector3.new(from.X - bodyCenter.X, 0, from.Z - bodyCenter.Z)
+		local aimed = aim.Magnitude > 1e-3
+		for _, limb in limbs do
+			local pos = limbPos(limb)
+			local dir = Vector3.new(pos.X - bodyCenter.X, 0, pos.Z - bodyCenter.Z)
+			if aimed and dir.Magnitude > 1e-3 then
+				local dot = aim.Unit:Dot(dir.Unit)
+				if dot > bestDot then
+					target, bestDot = limb, dot
+				end
+			else
+				local dist = (pos - bodyCenter).Magnitude
+				if dist < bestDist then
+					target, bestDist = limb, dist
+				end
+			end
+		end
+	else
+		target = limbs[math.random(1, #limbs)]
+	end
+	if not target then
+		for _, limb in limbs do
+			local dist = (limbPos(limb) - bodyCenter).Magnitude
+			if dist < bestDist then
+				target, bestDist = limb, dist
+			end
+		end
+	end
+	if not target then
+		return
+	end
+
+	local pos = limbPos(target)
+	local outward = Vector3.new(pos.X - bodyCenter.X, 0, pos.Z - bodyCenter.Z)
+	outward = outward.Magnitude > 1e-3 and outward.Unit or Vector3.zero
+	local away = Vector3.zero
+	if from then
+		away = bodyCenter - from
+		away = Vector3.new(away.X, 0, away.Z)
+		away = away.Magnitude > 1e-3 and away.Unit or Vector3.zero
+	end
+	local direction = away * 0.6 + outward * 0.4
+	if direction.Magnitude < 1e-3 then
+		local angle = math.random() * math.pi * 2
+		direction = Vector3.new(math.cos(angle), 0, math.sin(angle))
+	end
+	direction = (direction.Unit + Vector3.yAxis * plan.lift).Unit
+	Corpses.Splat(pos, plan.splatSize * scale, 2, floorY, direction * PhysicsFX.blood.stretch)
+	target:Destroy()
+end
+
 -- Туша уходит не по лимиту (осыпалась, лопнула): из списка трупов и из номеров записей.
 local scaleOf = setmetatable({}, { __mode = "k" }) -- [туша] = масштаб жука / 3 (атрибуты с трупа сняты)
 
@@ -440,7 +525,7 @@ local function forget(corpse)
 	end
 end
 
--- Останки без тела (давит, плавит, растворяет, рвёт, уничтожает), осыпание обугленного
+-- Останки без тела (плавит, растворяет, рвёт, уничтожает), осыпание обугленного
 -- и хрупкий труп — в своём модуле.
 local Remains = require(ReplicatedStorage:WaitForChild("CorpseRemains"))({
 	PhysicsFX = PhysicsFX,
@@ -448,11 +533,8 @@ local Remains = require(ReplicatedStorage:WaitForChild("CorpseRemains"))({
 	remember = remember,
 	stains = stains,
 	maxStains = MAX_STAINS,
-	chooseLimbs = chooseLimbs,
 	detachPiece = detachPiece,
 	bloodLift = BLOOD_LIFT,
-	bloodThickness = BLOOD_THICKNESS,
-	corpseGroup = CORPSE_GROUP,
 	forget = forget,
 	EnemyGait = EnemyGait,
 })
@@ -613,8 +695,12 @@ function Corpses.Leave(enemy, hit, id)
 	-- тело не должно ни быть габаритнее из-за улетевшей лапы, ни быть приварено к ней.
 	local from = hit and hit.from or nil
 	local bodyCenter = corpse:GetBoundingBox().Position
-	for _, group in chooseLimbs(corpse, fraction) do
-		detachPiece(corpse, group, bodyCenter, from, fraction, scale, hit and hit.floorY, hit and hit.carry)
+	if hit and hit.remains == "crush" then
+		destroyHitLimb(corpse, bodyCenter, from, scale, hit and hit.floorY)
+	else
+		for _, group in chooseLimbs(corpse, fraction) do
+			detachPiece(corpse, group, bodyCenter, from, fraction, scale, hit and hit.floorY, hit and hit.carry)
+		end
 	end
 
 	local hull = buildHull(corpse, root, scale * 3)
@@ -837,7 +923,7 @@ end
 
 -- Носильщик подобрал труп (решает сервер, Corpses.Take): туша уходит с поля, а с ней всё
 -- лежащее в радиусе radius от точки смерти — оторванные куски, пятна останков без туши
--- (лепёшка, клочья, лужица, угли). Чужие туши в радиусе не трогаются, кровь остаётся.
+-- (клочья, лужица, угли). Чужие туши в радиусе не трогаются, кровь остаётся.
 -- Убирается только своё клиентское (папки Corpses и Debris): обломки построек — серверные.
 function Corpses.Collect(id, position, radius)
 	local corpse = byId[id]

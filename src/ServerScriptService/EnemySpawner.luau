@@ -1776,7 +1776,6 @@ local function spawnEnemy(enemyType, offset, hpOverride, startPosition, setup)
 					fraction = fraction,
 					from = from,
 					remains = remains,
-					throw = remains == "crush" and Effects.ThrowOf(enemy) or nil,
 					-- Умер Болотным — труп тоже болотный и заражает прошедших по нему (по вики).
 					swampy = enemy:GetAttribute("Infected") == true,
 					-- Материя целого трупа; сколько из неё выйдет, решает вид останков (Economy).
