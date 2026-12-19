@@ -1,0 +1,575 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>CarrierDrone v3 — Real Contact Kinematics</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    color: var(--foreground, #e6e8ec);
+    font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+    font-size: 13px;
+  }
+  .wrap { width: 100%; display: flex; flex-direction: column; gap: 7px; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+  .group { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+  .spacer { flex: 1 1 auto; }
+  button {
+    appearance: none;
+    border: 1px solid var(--border, rgba(255,255,255,0.14));
+    background: var(--secondary, rgba(255,255,255,0.06));
+    color: var(--secondary-foreground, var(--foreground, #e6e8ec));
+    border-radius: var(--radius, 6px);
+    padding: 4px 9px;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    user-select: none;
+    transition: background 0.12s, border-color 0.12s;
+  }
+  button:hover { background: var(--accent, rgba(255,255,255,0.12)); }
+  button.active {
+    background: var(--primary, #3b82f6);
+    color: var(--primary-foreground, #fff);
+    border-color: var(--primary, #3b82f6);
+  }
+  button.play {
+    background: #10b981;
+    color: #052e16;
+    border-color: #10b981;
+    font-weight: 600;
+  }
+  button.play:hover { background: #34d399; }
+  button.drop {
+    background: #f59e0b;
+    color: #451a03;
+    border-color: #f59e0b;
+    font-weight: 600;
+  }
+  button.drop:hover { background: #fbbf24; }
+  .dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    margin-right: 4px;
+    vertical-align: -1px;
+  }
+  .stage {
+    position: relative;
+    width: 100%;
+    height: 440px;
+    border-radius: var(--radius, 8px);
+    overflow: hidden;
+    background: radial-gradient(circle at 50% 35%, #2b303a 0%, #171a20 75%, #111318 100%);
+    border: 1px solid var(--border, rgba(255,255,255,0.1));
+  }
+  .stage.light {
+    background: radial-gradient(circle at 50% 35%, #f4f6f9 0%, #dfe4ec 78%, #cfd6e0 100%);
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+  .hud {
+    position: absolute;
+    left: 10px;
+    bottom: 8px;
+    padding: 5px 9px;
+    border-radius: 6px;
+    background: rgba(16, 18, 24, 0.78);
+    color: #dfe4ec;
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+    font-size: 11px;
+    line-height: 1.45;
+    pointer-events: none;
+    backdrop-filter: blur(4px);
+  }
+  .stage.light .hud { background: rgba(255, 255, 255, 0.86); color: #1f2430; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar">
+    <div class="group">
+      <button class="play" id="btnGrab">▶ Подбор</button>
+      <button class="drop" id="btnDrop">▶ Выгрузка</button>
+      <button id="btnSlow">0.5×</button>
+      <button id="btnOpen">Поднять корпус</button>
+      <button id="btnCycle" class="active">Авто-цикл</button>
+    </div>
+    <div class="spacer"></div>
+    <div class="group">
+      <button data-view="iso" class="active">ISO</button>
+      <button data-view="side">Сбоку</button>
+      <button data-view="front">Спереди</button>
+      <button data-view="top">Сверху</button>
+      <button data-view="back">Сзади</button>
+      <button id="btnTheme">Светлый</button>
+    </div>
+  </div>
+  <div class="bar">
+    <div class="group">
+      <span style="font-size:11px;opacity:0.7;margin-right:2px;">Элемент:</span>
+      <button data-el="none" class="active"><span class="dot" style="background:#ffffff;border:1px solid #888"></span>Пусто</button>
+      <button data-el="fire"><span class="dot" style="background:#ff8c00"></span>Огонь</button>
+      <button data-el="water"><span class="dot" style="background:#286eff"></span>Вода</button>
+      <button data-el="poison"><span class="dot" style="background:#64ff14"></span>Яд</button>
+      <button data-el="plasma"><span class="dot" style="background:#8c46c8"></span>Плазма</button>
+    </div>
+  </div>
+  <div class="stage" id="stage">
+    <div class="hud" id="hud">Загрузка…</div>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+const DRONE_B64 = "__DRONE_B64__";
+
+const EL_COLORS = {
+  none:   { glow: 0xffffff, glass: 0xe0f0f5 },
+  fire:   { glow: 0xff8c00, glass: 0xffc070 },
+  water:  { glow: 0x286eff, glass: 0x7cb0ff },
+  poison: { glow: 0x64ff14, glass: 0xb6ff88 },
+  plasma: { glow: 0x8c46c8, glass: 0xc89aff },
+};
+
+const stage = document.getElementById("stage");
+const hud = document.getElementById("hud");
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.22;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+stage.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(36, 1, 0.05, 100);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.maxPolarAngle = Math.PI * 0.495;
+
+// Studio lighting
+scene.add(new THREE.HemisphereLight(0xdbe8ff, 0x262a34, 1.0));
+const key = new THREE.DirectionalLight(0xffffff, 2.3);
+key.position.set(5, 9, 7);
+key.castShadow = true;
+key.shadow.mapSize.set(1024, 1024);
+scene.add(key);
+const fill = new THREE.DirectionalLight(0xb8d0ff, 0.95);
+fill.position.set(-6, 5, -3);
+scene.add(fill);
+const rim = new THREE.DirectionalLight(0xffffff, 0.75);
+rim.position.set(-1, 6, -8);
+scene.add(rim);
+
+const bellyLight = new THREE.PointLight(0xffffff, 0, 3.6);
+bellyLight.position.set(0, 0.85, 0.25);
+scene.add(bellyLight);
+
+const grid = new THREE.GridHelper(10, 10, 0x4b5563, 0x2a303c);
+grid.position.y = 0.001;
+scene.add(grid);
+
+const shadowPlane = new THREE.Mesh(
+  new THREE.PlaneGeometry(20, 20),
+  new THREE.ShadowMaterial({ opacity: 0.35 })
+);
+shadowPlane.rotation.x = -Math.PI / 2;
+shadowPlane.receiveShadow = true;
+scene.add(shadowPlane);
+
+function b64ToBuffer(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes.buffer;
+}
+
+// Forma (x, y, z) -> Three.js (x, z, -y)
+const CAB_HINGE = new THREE.Vector3(0, 0.68, -0.74);
+const RAKE_HINGE = new THREE.Vector3(0, 0.52, 0.72);
+
+const cabPivot = new THREE.Group();
+cabPivot.position.copy(CAB_HINGE);
+scene.add(cabPivot);
+
+// Telescoping boom slides horizontally along +Z!
+const boomSlide = new THREE.Group();
+scene.add(boomSlide);
+
+// Rake rotates around front end of the telescoping boom!
+const rakePivot = new THREE.Group();
+rakePivot.position.copy(RAKE_HINGE);
+boomSlide.add(rakePivot);
+
+// Internal rear hydraulic pusher: TRUE 4-stage nested telescopic cylinder (NO tail, NO clip planes!)
+const pusherSlide = new THREE.Group();
+scene.add(pusherSlide);
+const pusherStages = []; // [{ obj, baseZ, factor }]
+
+// Live-aimed telescoping hydraulic lift rams (chassis ball-mount <-> cab underside pin!)
+const LIFT_BASE_L = new THREE.Vector3(-0.52, 0.62, 0.18);
+const LIFT_BASE_R = new THREE.Vector3( 0.52, 0.62, 0.18);
+const LIFT_TOP_LOCAL_L = new THREE.Vector3(-0.52, 0.80, 0.26).sub(CAB_HINGE);
+const LIFT_TOP_LOCAL_R = new THREE.Vector3( 0.52, 0.80, 0.26).sub(CAB_HINGE);
+
+function makeLiftRam() {
+  const grp = new THREE.Group();
+  const barrelMat = new THREE.MeshStandardMaterial({ color: 0x2d3138, metalness: 0.85, roughness: 0.45 });
+  const rodMat = new THREE.MeshStandardMaterial({ color: 0xc2c8d2, metalness: 0.88, roughness: 0.22 });
+  // Unit cylinder along +Y from 0..1
+  const barrelGeo = new THREE.CylinderGeometry(0.046, 0.046, 1, 10);
+  barrelGeo.translate(0, 0.5, 0);
+  const barrel = new THREE.Mesh(barrelGeo, barrelMat);
+  barrel.castShadow = true;
+  grp.add(barrel);
+
+  const rodGeo = new THREE.CylinderGeometry(0.028, 0.028, 1, 10);
+  rodGeo.translate(0, 0.5, 0);
+  const rod = new THREE.Mesh(rodGeo, rodMat);
+  rod.castShadow = true;
+  grp.add(rod);
+
+  scene.add(grp);
+  return { grp, barrel, rod };
+}
+
+const ramL = makeLiftRam();
+const ramR = makeLiftRam();
+const _up = new THREE.Vector3(0, 1, 0);
+const _tmpTop = new THREE.Vector3();
+const _tmpDir = new THREE.Vector3();
+
+function updateLiftRam(ram, baseWorld, topLocal) {
+  _tmpTop.copy(topLocal).applyMatrix4(cabPivot.matrixWorld);
+  _tmpDir.subVectors(_tmpTop, baseWorld);
+  const len = Math.max(_tmpDir.length(), 0.05);
+  ram.grp.position.copy(baseWorld);
+  ram.grp.quaternion.setFromUnitVectors(_up, _tmpDir.normalize());
+  const bLen = Math.min(len * 0.62, 0.55);
+  ram.barrel.scale.set(1, bLen, 1);
+  ram.rod.position.y = len * 0.25;
+  ram.rod.scale.set(1, Math.max(len * 0.75, 0.05), 1);
+}
+
+let cargoMesh = null;
+const glowMats = [];
+const glassMats = [];
+const panelMats = [];
+
+function registerTintMaterial(mesh, mc) {
+  const meshLow = (mesh.name || "").toLowerCase();
+  const matLow = (mc.name || "").toLowerCase();
+  const isGlow = matLow.includes("glow") || meshLow.includes("glow");
+  const isGlass = matLow.includes("glass") || meshLow.includes("glass");
+  const isPanel = matLow.includes("panel_light");
+
+  if (isGlow) {
+    mc.toneMapped = false;
+    mc.metalness = 0.0;
+    mc.roughness = 0.6;
+    mc.userData.origColor = mc.color.clone();
+    mc.color.setHex(0xdfe4ec).multiplyScalar(0.3);
+    if (mc.emissive) mc.emissive.setHex(0xffffff);
+    mc.emissiveIntensity = 0.8;
+    glowMats.push(mc);
+  } else if (isGlass) {
+    mc.transmission = 0;
+    mc.transparent = true;
+    mc.opacity = 0.42;
+    mc.roughness = 0.14;
+    mc.metalness = 0.05;
+    mc.depthWrite = false;
+    glassMats.push(mc);
+  } else if (isPanel) {
+    mc.userData.origColor = mc.color.clone();
+    panelMats.push(mc);
+  } else if (mc.transmission && mc.transmission > 0) {
+    mc.transparent = true;
+    mc.opacity = 0.45;
+  }
+}
+
+function setElement(keyName) {
+  const c = EL_COLORS[keyName];
+  const isNone = keyName === "none";
+  document.querySelectorAll("[data-el]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.el === keyName);
+  });
+  glowMats.forEach((m) => {
+    m.color.setHex(isNone ? 0xdfe4ec : c.glow).multiplyScalar(isNone ? 0.3 : 0.25);
+    if (m.emissive) m.emissive.setHex(c.glow);
+    m.emissiveIntensity = isNone ? 0.8 : 0.92;
+  });
+  glassMats.forEach((m) => {
+    m.color.setHex(c.glass);
+    if (m.emissive) m.emissive.setHex(isNone ? 0x000000 : c.glow);
+    m.emissiveIntensity = isNone ? 0.0 : 0.18;
+  });
+  panelMats.forEach((m) => {
+    if (isNone) {
+      m.color.copy(m.userData.origColor);
+      if (m.emissive) m.emissive.setHex(0x000000);
+      m.emissiveIntensity = 0.0;
+    } else {
+      m.color.setHex(c.glow);
+      if (m.emissive) m.emissive.setHex(c.glow);
+      m.emissiveIntensity = 0.18;
+    }
+  });
+  bellyLight.color.setHex(c.glow);
+}
+
+const loader = new GLTFLoader();
+loader.parse(b64ToBuffer(DRONE_B64), "", (gltf) => {
+  const root = gltf.scene;
+  const parts = [];
+  root.traverse((obj) => { if (obj.isMesh) parts.push(obj); });
+
+  parts.forEach((mesh) => {
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    const nm = mesh.name || "";
+    const low = nm.toLowerCase();
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    mats.forEach((m) => {
+      const mc = m.clone();
+      registerTintMaterial(mesh, mc);
+      mesh.material = mc;
+    });
+
+    scene.attach(mesh);
+    if (nm.startsWith("Cab_")) {
+      cabPivot.attach(mesh);
+    } else if (nm.startsWith("Rake_")) {
+      rakePivot.attach(mesh);
+    } else if (nm.startsWith("Boom_")) {
+      boomSlide.attach(mesh);
+    } else if (nm === "Pusher_s1" || nm === "Pusher_s2" || nm === "Pusher_s3" || nm === "Pusher_s4") {
+      const idx = Number(nm.slice(-1));
+      pusherStages.push({ obj: mesh, baseZ: mesh.position.z, factor: idx * 0.25 });
+    } else if (nm.startsWith("Pusher_")) {
+      pusherSlide.attach(mesh);
+    } else if (nm === "Cargo") {
+      cargoMesh = mesh;
+      cargoMesh.userData.homePos = cargoMesh.position.clone();
+    }
+  });
+
+  hud.innerHTML =
+    `CarrierDrone v4 · все узлы на осях, втулках и 2 телескоп. гидроцилиндрах<br>` +
+    `Фаза: <span id="stateLabel">подготовка…</span>`;
+  setView("iso");
+});
+
+function updateSize() {
+  const w = stage.clientWidth || 700;
+  const h = stage.clientHeight || 440;
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h, false);
+}
+new ResizeObserver(updateSize).observe(stage);
+updateSize();
+
+function setView(mode) {
+  document.querySelectorAll("[data-view]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.view === mode);
+  });
+  const c = new THREE.Vector3(0, 0.9, 0.55);
+  controls.target.copy(c);
+  if (mode === "iso") camera.position.set(4.1, 2.35, 3.6);
+  else if (mode === "side") camera.position.set(5.4, 1.15, 0.55);
+  else if (mode === "front") camera.position.set(0.0, 1.4, 5.4);
+  else if (mode === "top") camera.position.set(0.0, 6.0, 0.65);
+  else if (mode === "back") camera.position.set(0.0, 1.5, -4.4);
+  controls.update();
+}
+
+function smooth(t) {
+  t = Math.max(0, Math.min(1, t));
+  return t * t * (3 - 2 * t);
+}
+
+let mode = "grab";
+let t = 0;
+let slow = false;
+let manualOpen = false;
+let autoCycle = true;
+
+function play(m) {
+  mode = m;
+  t = 0;
+  manualOpen = false;
+  document.getElementById("btnOpen").classList.remove("active");
+}
+
+document.getElementById("btnGrab").addEventListener("click", () => { autoCycle = false; document.getElementById("btnCycle").classList.remove("active"); play("grab"); });
+document.getElementById("btnDrop").addEventListener("click", () => { autoCycle = false; document.getElementById("btnCycle").classList.remove("active"); play("drop"); });
+document.getElementById("btnSlow").addEventListener("click", (e) => {
+  slow = e.currentTarget.classList.toggle("active");
+});
+document.getElementById("btnOpen").addEventListener("click", (e) => {
+  autoCycle = false;
+  document.getElementById("btnCycle").classList.remove("active");
+  manualOpen = !manualOpen;
+  mode = "idle";
+  e.currentTarget.classList.toggle("active", manualOpen);
+  e.currentTarget.textContent = manualOpen ? "Опустить корпус" : "Поднять корпус";
+});
+document.getElementById("btnCycle").addEventListener("click", (e) => {
+  autoCycle = e.currentTarget.classList.toggle("active");
+  if (autoCycle) play("grab");
+});
+document.querySelectorAll("[data-view]").forEach((b) => {
+  b.addEventListener("click", () => setView(b.dataset.view));
+});
+document.querySelectorAll("[data-el]").forEach((b) => {
+  b.addEventListener("click", () => setElement(b.dataset.el));
+});
+document.getElementById("btnTheme").addEventListener("click", (e) => {
+  const light = stage.classList.toggle("light");
+  e.currentTarget.classList.toggle("active", light);
+  e.currentTarget.textContent = light ? "Тёмный" : "Светлый";
+});
+
+let prev = performance.now();
+function animate(now) {
+  requestAnimationFrame(animate);
+  const rawDt = Math.min((now - prev) / 1000, 0.05);
+  prev = now;
+  const dt = rawDt * (slow ? 0.5 : 1.0);
+
+  let cabAngle = 0;      // negative X lifts front of cab UP
+  let rakeAngle = 0;     // negative X lifts rake teeth UP over cargo
+  let boomZ = 0;         // +Z extends boom forward
+  let pusherZ = 0;       // +Z pushes internal plate forward
+  let cargoZ = 0;
+  let cargoY = 0;
+  let cargoVis = true;
+  let label = manualOpen ? "корпус поднят (осмотр)" : "готов";
+
+  if (mode === "grab") {
+    t += dt;
+    // Exact contact math:
+    //   Cargo starts in front on the floor: cargoZ = +1.30 (far edge +1.98, y offset -0.08)
+    //   Rest rake tooth inner hook: +1.36
+    //   0.00..0.55: cab lifts UP (-48°), rake lifts UP (-48°) and boom extends (+0.68 -> tooth at +2.04!)
+    //   0.55..0.95: rake lowers DOWN (+2°) right behind Cargo far edge (+1.98)
+    //   0.95..1.95: boom retracts (+0.68 -> -0.62) LOCKED with Cargo (+1.30 -> 0.00)!
+    //   1.95..2.55: rake clears slightly back to rest (0), cab clamps DOWN (-48° -> 0°)!
+    const openA    = smooth(t / 0.55);
+    const reachA   = smooth(t / 0.55);
+    const hookA    = smooth((t - 0.55) / 0.35);
+    const pullA    = smooth((t - 0.95) / 0.95);
+    const releaseA = smooth((t - 1.95) / 0.45);
+    const clampA   = smooth((t - 2.00) / 0.55);
+
+    cabAngle = (-48 * (openA - clampA)) * Math.PI / 180;
+    rakeAngle = (-48 * (reachA - hookA) + 2 * (hookA - releaseA)) * Math.PI / 180;
+    boomZ = 0.68 * reachA - 1.30 * pullA + 0.62 * releaseA;
+    pusherZ = 0;
+    cargoZ = 1.30 * (1 - pullA);
+    cargoY = -0.08 * (1 - smooth((t - 1.15) / 0.45));
+
+    if (t < 0.55) label = "1. поднимает корпус, выносит клешню НАД куском";
+    else if (t < 0.95) label = "2. опускает зубья прямо ЗА куском жука";
+    else if (t < 1.95) label = "3. втягивает штоки — тащит кусок под брюхо!";
+    else if (t < 2.60) label = "4. опускает корпус — зажимает груз рёбрами";
+    else label = "5. груз зажат внутри — едет к столу";
+
+    if (t > 3.4) {
+      if (autoCycle) play("drop");
+      else mode = "idle";
+    }
+  } else if (mode === "drop") {
+    t += dt;
+    // Exact contact math for drop:
+    //   Cargo starts inside belly bay: cargoZ = 0.0 (rear edge -0.17)
+    //   Pusher front face starts at -0.53
+    //   0.00..0.55: cab lifts UP (-48°), rake lifts UP (-56°) & extends out of the way (+0.38)
+    //   0.50..0.78: pusher slides forward 0.0 -> +0.36 (kisses Cargo rear edge -0.17!)
+    //   0.78..1.60: pusher shoves +0.36 -> +1.35 LOCKED with Cargo (0.0 -> +0.99)!
+    //   1.60..2.05: Cargo rolls off forward (+0.99 -> +1.75) & drops onto floor (-0.08)
+    //   1.75..2.50: pusher retracts, rake returns, cab closes DOWN!
+    const openA    = smooth(t / 0.55);
+    const clearA   = smooth(t / 0.55);
+    const kissA    = smooth((t - 0.48) / 0.30);
+    const shoveA   = smooth((t - 0.78) / 0.80);
+    const rollOut  = smooth((t - 1.50) / 0.45);
+    const retractA = smooth((t - 1.65) / 0.60);
+    const closeA   = smooth((t - 1.90) / 0.60);
+
+    cabAngle = (-48 * (openA - closeA)) * Math.PI / 180;
+    rakeAngle = (-56 * (clearA - closeA)) * Math.PI / 180;
+    boomZ = 0.38 * (clearA - closeA);
+    pusherZ = 0.36 * kissA + 0.99 * shoveA - 1.35 * retractA;
+    cargoZ = 0.99 * shoveA + 0.76 * rollOut;
+    cargoY = -0.08 * smooth((t - 1.40) / 0.35) - 0.55 * smooth((t - 1.95) / 0.45);
+    cargoVis = t < 2.40;
+
+    if (t < 0.55) label = "1. поднимает корпус и клешню";
+    else if (t < 0.78) label = "2. толкатель упирается в задний край груза";
+    else if (t < 1.60) label = "3. толкатель выпихивает кусок из-под брюха!";
+    else if (t < 2.35) label = "4. кусок падает в бак, корпус закрывается";
+    else label = "пустой — едет обратно";
+
+    if (t > 2.9) {
+      if (autoCycle) play("grab");
+      else { mode = "idle"; cargoVis = false; }
+    }
+  } else {
+    const target = manualOpen ? (-48 * Math.PI / 180) : 0;
+    cabPivot.rotation.x += (target - cabPivot.rotation.x) * Math.min(1, rawDt * 8);
+    cabAngle = cabPivot.rotation.x;
+    rakePivot.rotation.x += (0 - rakePivot.rotation.x) * Math.min(1, rawDt * 8);
+    rakeAngle = rakePivot.rotation.x;
+  }
+
+  cabPivot.rotation.x = cabAngle;
+  rakePivot.rotation.x = rakeAngle;
+  boomSlide.position.z = boomZ;
+  pusherSlide.position.z = pusherZ;
+  pusherStages.forEach((st) => {
+    st.obj.position.z = st.baseZ + pusherZ * st.factor;
+  });
+  cabPivot.updateMatrixWorld(true);
+  updateLiftRam(ramL, LIFT_BASE_L, LIFT_TOP_LOCAL_L);
+  updateLiftRam(ramR, LIFT_BASE_R, LIFT_TOP_LOCAL_R);
+  bellyLight.intensity = Math.abs(cabAngle) * 6.5;
+
+  if (cargoMesh && cargoMesh.userData.homePos) {
+    cargoMesh.visible = cargoVis;
+    cargoMesh.position.set(
+      cargoMesh.userData.homePos.x,
+      cargoMesh.userData.homePos.y + cargoY,
+      cargoMesh.userData.homePos.z + cargoZ
+    );
+  }
+
+  const labelEl = document.getElementById("stateLabel");
+  if (labelEl) labelEl.textContent = label;
+
+  controls.update();
+  renderer.render(scene, camera);
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>

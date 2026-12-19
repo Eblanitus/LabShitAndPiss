@@ -1,32 +1,39 @@
--- Дроны-носильщики (по вики экономики v1.1): наземные дроны на колёсах ездят от алхимического
--- стола к трупам и обратно и сбрасывают груз в бак под столешницей (TableDigest). Труп возят по частям: лапу тянет один дрон, тушу гиганта — только несколько
--- вместе (Corpses: record.crew). Ездят по карте, поэтому глухой лабиринт отрезает доход:
+-- Дроны-носильщики (по вики экономики v1.1): наземные дроны на колёсах/гусеницах ездят от
+-- алхимического стола к трупам и обратно и сбрасывают груз в бак под столешницей (TableDigest).
+-- Труп возят по частям: лапу тянет один дрон, тушу гиганта — только несколько вместе
+-- (Corpses: record.crew). Ездят по карте, поэтому глухой лабиринт отрезает доход:
 -- постройки для них непроходимы, путь ищется по сетке (Grid.GetOccupant).
 --
 -- Сколько дронов: Economy.tableCarriers (свои у стола) плюс Towers.CarrierStation.carriers за
 -- каждую Станцию носильщиков на поле. Стол разбит — дронов нет: везти некуда.
 -- Числа движения — Economy (carrierSpeed и прочие).
 --
--- Упрощения (в вики открыто или не про это): дроны неуязвимы, жуки их не задевают;
--- элемент в станции дронов не меняет; путь считается от стола в момент выезда
--- и на ходу не пересчитывается — новая постройка на пути его не остановит.
+-- Дроны Станции паркуются в её двух боксах (BayL/BayR), несут элемент станции (перекраска,
+-- заряд взрыва) и при случайном столкновении с жуком гибнут: заряженный — взрывается по
+-- площади, и станция выпускает замену через Economy.carrierRespawnTime. Жуки на дронов и
+-- станцию не агрятся (EnemySense их не видит) — столкновение именно случайное.
 --
 -- Точки подключения для модели и интерфейса: модель дрона — EconomyModels.Carrier
--- (атрибуты State, Loaded, Crew; деталь Cargo), папка Workspace.Carriers; на модели стола —
+-- (атрибуты State, Loaded, Crew, Element; деталь Cargo), модель станции — EconomyModels.CarrierStation
+-- (атрибуты Element, BayOpen1/BayOpen2), папка Workspace.Carriers; на модели стола —
 -- атрибуты Carriers (всего дронов) и Unreachable (трупов без проезда).
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
+local TweenService = game:GetService("TweenService")
 
 local Towers = require(ReplicatedStorage:WaitForChild("Towers"))
 local Economy = require(ReplicatedStorage:WaitForChild("Economy"))
+local Elements = require(ReplicatedStorage:WaitForChild("Elements"))
+local Effects = require(ReplicatedStorage:WaitForChild("Effects"))
 local Grid = require(ServerScriptService:WaitForChild("Grid"))
 local Corpses = require(ServerScriptService:WaitForChild("Corpses"))
 local Arena = require(ReplicatedStorage:WaitForChild("Arena"))
 local LabTable = require(ServerScriptService:WaitForChild("LabTable"))
 local TableDigest = require(ServerScriptService:WaitForChild("TableDigest"))
 local EconomyModels = require(ServerScriptService:WaitForChild("EconomyModels"))
+local Targeting = require(ServerScriptService:WaitForChild("Targeting"))
 
 local towersFolder = Workspace:WaitForChild("Towers")
 
@@ -42,8 +49,13 @@ local Carriers = {}
 -- Дом дронов — стол активной локации. Стол клеток сетки не занимает (LabTable), поэтому
 -- волна проезда спокойно стартует из его клетки.
 local home = nil
-local drones = {} -- { model, state, path, index, at, job, share, retire }
+local drones = {} -- { model, state, path, index, at, job, share, retire, station, bay, parkCFrame }
 local jobs = {} -- [record] = { record, members = {дроны}, arrived = число }
+
+-- Служебное станций: подписки на атрибуты Element и ожидающие респавны боксов.
+local stationConns = {} -- [station] = { RBXScriptConnection... }
+local respawnTokens = {} -- [station] = { [bay] = token }
+local respawnSerial = 0
 
 -- ===== Проезд: одна волна от стола на всю сетку =====
 --
@@ -218,10 +230,117 @@ local function ringDetour(route, from, to)
 	end
 end
 
-local function spawnDrone()
+-- ===== Станции: точки боксов, открытие ворот, элемент дрона =====
+
+local BAY_OFFSET = {
+	[1] = Vector3.new(-1.18, 0, 1.55),
+	[2] = Vector3.new(1.18, 0, 1.55),
+}
+
+-- Мировая точка парковки дрона в боксе станции: маркер BayL/BayR на Root, поднятый на
+-- Economy.carrierLift над полом; лицом наружу из кармана — по LookVector станции.
+local function bayCFrame(station, bay)
+	local pivot = station:GetPivot()
+	local root = station:FindFirstChild("Root")
+	local attachment = root and root:FindFirstChild(bay == 1 and "BayL" or "BayR")
+	local floor
+	if attachment and attachment:IsA("Attachment") then
+		floor = attachment.WorldPosition
+	else
+		local offset = BAY_OFFSET[bay] or BAY_OFFSET[2]
+		floor = pivot:PointToWorldSpace(Vector3.new(offset.X, -1.6, offset.Z))
+	end
+	local position = floor + Vector3.new(0, Economy.carrierLift, 0)
+	return CFrame.lookAt(position, position + pivot.LookVector)
+end
+
+local function openBay(station, bay)
+	if station and station.Parent then
+		station:SetAttribute("BayOpen" .. bay, Workspace:GetServerTimeNow())
+	end
+end
+
+local function applyStationElement(station)
+	local elementKey = station:GetAttribute("Element")
+	for _, drone in drones do
+		if drone.station == station then
+			drone.model:SetAttribute("Element", elementKey)
+		end
+	end
+end
+
+local function watchStation(station)
+	if stationConns[station] then
+		return
+	end
+	local conns = {}
+	table.insert(conns, station:GetAttributeChangedSignal("Element"):Connect(function()
+		applyStationElement(station)
+	end))
+	stationConns[station] = conns
+end
+
+local function stationDrones(station, bay)
+	for _, drone in drones do
+		if drone.station == station and drone.bay == bay and not drone.retire then
+			return drone
+		end
+	end
+	return nil
+end
+
+local function isPendingRespawn(station, bay)
+	local tokens = respawnTokens[station]
+	return tokens ~= nil and tokens[bay] ~= nil
+end
+
+-- Объявлен заранее: scheduleRespawn ниже вызывает его по истечении таймера.
+local spawnDrone
+
+local function scheduleRespawn(station, bay)
+	if not station or not station.Parent then
+		return
+	end
+	respawnTokens[station] = respawnTokens[station] or {}
+	respawnSerial += 1
+	local token = respawnSerial
+	respawnTokens[station][bay] = token
+	task.delay(Economy.carrierRespawnTime, function()
+		local tokens = respawnTokens[station]
+		if not tokens or tokens[bay] ~= token then
+			return
+		end
+		tokens[bay] = nil
+		if not station.Parent or (station:GetAttribute("HP") or 0) <= 0 then
+			return
+		end
+		if not (home and home.Parent and LabTable.IsAlive()) then
+			return
+		end
+		if stationDrones(station, bay) then
+			return
+		end
+		spawnDrone(station, bay)
+		openBay(station, bay)
+	end)
+end
+
+-- ===== Спавн и удаление =====
+
+function spawnDrone(station, bay)
 	local model = EconomyModels.Carrier()
-	local drone = { model = model, at = homePoint(#drones + 1) }
-	model:PivotTo(CFrame.new(drone.at))
+	local drone = { model = model, station = station, bay = bay }
+	if station then
+		local cf = bayCFrame(station, bay)
+		drone.at = cf.Position
+		drone.parkCFrame = cf
+		model:PivotTo(cf)
+		model:SetAttribute("Element", station:GetAttribute("Element"))
+	else
+		drone.at = homePoint(#drones + 1)
+		model:PivotTo(CFrame.new(drone.at))
+		model:SetAttribute("Element", nil)
+	end
 	model:SetAttribute("Loaded", false)
 	model.Parent = folder
 	table.insert(drones, drone)
@@ -246,6 +365,9 @@ local function leaveJob(drone)
 	if not job then
 		return
 	end
+	if drone.state == "wait" then
+		job.arrived = math.max(0, job.arrived - 1)
+	end
 	local index = table.find(job.members, drone)
 	if index then
 		table.remove(job.members, index)
@@ -257,10 +379,14 @@ end
 
 -- Дрон разворачивается домой по тому же пути (без груза — задание сорвалось).
 local function sendBack(drone, loaded)
-	-- Пройденные точки в обратном порядке, последняя — точка стоянки у стола.
+	-- Пройденные точки в обратном порядке. Свою стоянку станционный дрон в возврат не берёт:
+	-- сначала доезжает до стола, а в бокс едет отдельным переходом "park".
 	local back = {}
-	for i = math.min(drone.index - 1, #drone.path), 1, -1 do
-		table.insert(back, drone.path[i])
+	local count = math.min(drone.index - 1, #drone.path)
+	for i = count, 1, -1 do
+		if not (drone.station and i == 1) then
+			table.insert(back, drone.path[i])
+		end
 	end
 	if #back == 0 then
 		back = { drone.at }
@@ -270,48 +396,141 @@ local function sendBack(drone, loaded)
 	setState(drone, "back")
 end
 
-local function wanted()
-	if not home or not home.Parent or not LabTable.IsAlive() then
-		return 0
+-- Из-под стола — в свой бокс станции. Если уже на месте (или станции нет) — просто idle.
+local function startPark(drone)
+	if not drone.station or not drone.bay then
+		setState(drone, "idle")
+		return
 	end
-	local count = Economy.tableCarriers or 0
-	local perStation = Towers.CarrierStation and Towers.CarrierStation.carriers or 0
+	local station = drone.station
+	if not station.Parent or (station:GetAttribute("HP") or 0) <= 0 then
+		setState(drone, "idle")
+		return
+	end
+	local cf = bayCFrame(station, drone.bay)
+	drone.at = cf.Position
+	drone.parkCFrame = cf
+	local position = drone.model:GetPivot().Position
+	if (cf.Position - position).Magnitude < 0.2 then
+		drone.model:PivotTo(cf)
+		setState(drone, "idle")
+		return
+	end
+	drone.path = { position, cf.Position }
+	drone.index = 1
+	drone.bayOpened = false
+	setState(drone, "park")
+end
+
+-- ===== Учёт станций и дронов =====
+
+local function presentStations()
+	local present = {}
 	for _, tower in towersFolder:GetChildren() do
 		if tower:GetAttribute("Type") == "CarrierStation" and (tower:GetAttribute("HP") or 0) > 0 then
-			count += perStation
+			present[tower] = true
 		end
 	end
-	return count
+	return present
+end
+
+local function cleanupStations(present)
+	-- Отключить подписки и ожидающие респавны сгинувших станций.
+	for station in pairs(stationConns) do
+		if not present[station] then
+			for _, conn in stationConns[station] do
+				conn:Disconnect()
+			end
+			stationConns[station] = nil
+		end
+	end
+	for station in pairs(respawnTokens) do
+		if not present[station] then
+			respawnTokens[station] = nil
+		end
+	end
+	-- Дроны погибших станций: простаивающих снять сразу, занятых уволить по возвращении.
+	for _, drone in table.clone(drones) do
+		local station = drone.station
+		if station and not present[station] and not drone.retire then
+			if drone.state == "idle" then
+				removeDrone(drone)
+			else
+				drone.retire = true
+			end
+		end
+	end
 end
 
 -- Число дронов под стол и Станции: новых — сразу, лишних — по мере возвращения.
 local function syncCount()
-	local need = wanted()
-	local active = 0
-	for _, drone in drones do
-		if not drone.retire then
-			active += 1
-		end
-	end
-	while active < need do
-		spawnDrone()
-		active += 1
-	end
-	for i = #drones, 1, -1 do
-		if active <= need then
-			break
-		end
-		local drone = drones[i]
-		if not drone.retire then
-			drone.retire = true
-			active -= 1
-			if drone.state == "idle" then
-				removeDrone(drone)
+	local alive = home ~= nil and home.Parent ~= nil and LabTable.IsAlive()
+	local present = presentStations()
+	cleanupStations(present)
+
+	-- Стол разбит — везти некуда, все дроны уходят (простаивающие сразу).
+	if not alive then
+		for i = #drones, 1, -1 do
+			local drone = drones[i]
+			if not drone.retire then
+				drone.retire = true
+				if drone.state == "idle" then
+					removeDrone(drone)
+				end
 			end
 		end
 	end
+
+	-- Свои дроны стола.
+	local baseCount = 0
+	for _, drone in drones do
+		if not drone.station and not drone.retire then
+			baseCount += 1
+		end
+	end
+	local baseWanted = alive and (Economy.tableCarriers or 0) or 0
+	while baseCount < baseWanted do
+		spawnDrone(nil)
+		baseCount += 1
+	end
+	if baseCount > baseWanted then
+		for i = #drones, 1, -1 do
+			if baseCount <= baseWanted then
+				break
+			end
+			local drone = drones[i]
+			if not drone.station and not drone.retire then
+				drone.retire = true
+				baseCount -= 1
+				if drone.state == "idle" then
+					removeDrone(drone)
+				end
+			end
+		end
+	end
+
+	-- Два бокса каждой живой станции.
+	local perStation = Towers.CarrierStation and Towers.CarrierStation.carriers or 0
+	for station in pairs(present) do
+		if alive and perStation > 0 then
+			watchStation(station)
+			for bay = 1, perStation do
+				if not stationDrones(station, bay) and not isPendingRespawn(station, bay) then
+					spawnDrone(station, bay)
+					openBay(station, bay)
+				end
+			end
+		end
+	end
+
 	if home and home.Parent then
-		home:SetAttribute("Carriers", need)
+		local total = 0
+		for _, drone in drones do
+			if not drone.retire then
+				total += 1
+			end
+		end
+		home:SetAttribute("Carriers", total)
 	end
 end
 
@@ -320,6 +539,13 @@ local function dropAll()
 		removeDrone(drone)
 	end
 	table.clear(jobs)
+	for station, conns in stationConns do
+		for _, conn in conns do
+			conn:Disconnect()
+		end
+	end
+	table.clear(stationConns)
+	table.clear(respawnTokens)
 end
 
 -- Стол сменился (другая локация): дроны прежнего стола пропадают, новые выедут от нового.
@@ -397,22 +623,32 @@ local function assign()
 				local drone = table.remove(free)
 				drone.job = job
 				-- Из точки стоянки — к первой точке пути и дальше.
-				-- Точки под самим столом пропускаются: дрон выезжает со своей стоянки рядом.
 				local route = { drone.at }
-				local center = home:GetPivot().Position
-				local inside = homeRing() - 0.5
-				for _, point in path do
-					local flat = (point - center) * Vector3.new(1, 0, 1)
-					if #route > 1 or flat.Magnitude > inside then
-						if #route == 1 then
-							ringDetour(route, drone.at, point)
-						end
+				if drone.station then
+					-- Станционный дрон выезжает из бокса к столу и дальше по общему пути.
+					for _, point in path do
 						table.insert(route, point)
+					end
+				else
+					-- Точки под самим столом пропускаются: дрон выезжает со своей стоянки рядом.
+					local center = home:GetPivot().Position
+					local inside = homeRing() - 0.5
+					for _, point in path do
+						local flat = (point - center) * Vector3.new(1, 0, 1)
+						if #route > 1 or flat.Magnitude > inside then
+							if #route == 1 then
+								ringDetour(route, drone.at, point)
+							end
+							table.insert(route, point)
+						end
 					end
 				end
 				drone.path, drone.index = route, 1
 				table.insert(job.members, drone)
 				drone.model:SetAttribute("Crew", crew)
+				if drone.station and drone.bay then
+					openBay(drone.station, drone.bay)
+				end
 				setState(drone, "out")
 			end
 		end
@@ -470,9 +706,77 @@ local function arrive(drone)
 		end
 		if drone.retire then
 			removeDrone(drone)
+		elseif drone.station then
+			-- Сдал груз у стола — домой в свой бокс станции.
+			startPark(drone)
 		else
 			setState(drone, "idle")
 		end
+	elseif drone.state == "park" then
+		if drone.retire then
+			removeDrone(drone)
+		else
+			setState(drone, "idle")
+		end
+	end
+end
+
+-- ===== Случайная гибель от жуков и взрыв заряженного дрона =====
+
+local function spawnBlast(position, color)
+	local ball = Instance.new("Part")
+	ball.Shape = Enum.PartType.Ball
+	ball.Material = Enum.Material.Neon
+	ball.Color = color or Color3.fromRGB(255, 255, 255)
+	ball.Anchored = true
+	ball.CanCollide = false
+	ball.CanQuery = false
+	ball.CanTouch = false
+	ball.Size = Vector3.new(0.5, 0.5, 0.5)
+	ball.CFrame = CFrame.new(position)
+	ball.Parent = Workspace
+	local radius = Economy.carrierBlastRadius
+	local tween = TweenService:Create(ball, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Size = Vector3.new(radius * 2, radius * 2, radius * 2),
+		Transparency = 1,
+	})
+	tween:Play()
+	tween.Completed:Connect(function()
+		ball:Destroy()
+	end)
+end
+
+local function strikeDrone(drone)
+	local model = drone.model
+	local position = model:GetPivot().Position
+	local elementKey = model:GetAttribute("Element")
+	local elementData = elementKey and Elements[elementKey]
+	local station, bay = drone.station, drone.bay
+
+	leaveJob(drone)
+	removeDrone(drone)
+
+	if elementData then
+		local damage = Effects.ShotDamage(Economy.carrierBlastDamage, elementData)
+		local enemiesFolder = Workspace:FindFirstChild("Enemies")
+		if enemiesFolder then
+			for _, enemy in Targeting.EnemiesInRange(position, Economy.carrierBlastRadius, enemiesFolder) do
+				if enemy.Parent and (enemy:GetAttribute("HP") or 0) > 0 then
+					Effects.HitFrom(enemy, position)
+					local dealt = Effects.HitDamage(enemy, elementData, damage)
+					if dealt > 0 then
+						local hp = math.max(0, (enemy:GetAttribute("HP") or 0) - dealt)
+						enemy:SetAttribute("HP", hp)
+					end
+					Effects.Apply(enemy, elementData, dealt, position, nil)
+				end
+			end
+		end
+		spawnBlast(position, elementData.color)
+	end
+
+	if station and bay then
+		scheduleRespawn(station, bay)
 	end
 end
 
@@ -480,7 +784,7 @@ end
 RunService.Heartbeat:Connect(function(dt)
 	for _, drone in table.clone(drones) do
 		local state = drone.state
-		if state == "out" or state == "back" then
+		if state == "out" or state == "back" or state == "park" then
 			-- Туша пропала, пока ехали (съел Пеликан, лопнула, осыпалась в ничто) — домой.
 			if state == "out" and drone.job and not drone.job.record.alive then
 				local job = drone.job
@@ -518,11 +822,45 @@ RunService.Heartbeat:Connect(function(dt)
 			else
 				drone.model:PivotTo(CFrame.new(position) * drone.model:GetPivot().Rotation)
 			end
+			if state == "park" and not drone.bayOpened and drone.station and drone.bay and drone.parkCFrame then
+				if (drone.parkCFrame.Position - position).Magnitude <= 8 then
+					drone.bayOpened = true
+					openBay(drone.station, drone.bay)
+				end
+			end
 			if drone.index > #drone.path then
-				if state == "back" then
+				if state == "back" and not drone.station then
 					drone.model:PivotTo(CFrame.new(drone.at))
+				elseif state == "park" then
+					drone.model:PivotTo(drone.parkCFrame or CFrame.new(drone.at))
 				end
 				arrive(drone)
+			end
+		end
+	end
+end)
+
+-- Столкновения: жуки на дронов не агрятся, поэтому проверяем только едущих (вне idle)
+-- раз в 0.1 с, а не каждый кадр. Простаивающие в боксе/у стола неприкосновенны.
+local HIT_CHECK_INTERVAL = 0.1
+local hitAccum = 0
+RunService.Heartbeat:Connect(function(dt)
+	hitAccum += dt
+	if hitAccum < HIT_CHECK_INTERVAL then
+		return
+	end
+	hitAccum = 0
+	local enemiesFolder = Workspace:FindFirstChild("Enemies")
+	if not enemiesFolder then
+		return
+	end
+	local reach = Economy.carrierHitRadius + 1.5
+	for _, drone in table.clone(drones) do
+		-- Базовые дроны стола не имеют станции респавна и не заряжаются — сбиваются только станционные.
+		if drone.station and not drone.retire and drone.state ~= "idle" and drone.model.Parent then
+			local position = drone.model:GetPivot().Position
+			if #Targeting.EnemiesInRange(position, reach, enemiesFolder) > 0 then
+				strikeDrone(drone)
 			end
 		end
 	end

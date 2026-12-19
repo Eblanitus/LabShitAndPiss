@@ -773,6 +773,9 @@ local function refreshBuildChoice()
 	local key
 	if shape == "square" then
 		key = ("square:%.2f"):format(footprint)
+	elseif shape and shape.kind == "u" then
+		-- П-образная станция: зона подсветки — прямоугольник её габарита.
+		key = ("square:%.2f"):format(shape.width or footprint)
 	elseif shape and shape.kind == "cross" then
 		key = ("cross:%.2f:%.2f:%.2f"):format(shape.span, shape.arm, shape.side or shape.span)
 	elseif shape and shape.kind == "octagon" then
@@ -785,6 +788,8 @@ local function refreshBuildChoice()
 	if key ~= currentHighlightKey then
 		if shape == "square" then
 			rebuildSquareSlice(cellHighlight, footprint, HEX_THICKNESS)
+		elseif shape and shape.kind == "u" then
+			rebuildSquareSlice(cellHighlight, shape.width or footprint, HEX_THICKNESS)
 		elseif shape and shape.kind == "cross" then
 			rebuildCrossSlices(cellHighlight, shape, HEX_THICKNESS)
 		elseif shape and shape.kind == "octagon" then

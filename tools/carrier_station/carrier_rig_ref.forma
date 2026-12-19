@@ -1,0 +1,73 @@
+# CarrierRig exact 1:1 scale replica of src/ServerScriptService/CarrierRig.luau
+# CARRIER_SCALE = 0.42, Z-up, floor at Z = 0, front = -Y (maps to -Z in Roblox/glTF).
+
+S = 0.42
+
+WHEEL_R = 1.0 * S
+WHEEL_W = 0.6 * S
+WHEEL_X = 1.4 * S
+WHEEL_Z = 1.75 * S
+CHASSIS_BOTTOM = 0.5 * S
+DECK = 1.6 * S
+VIAL_R = 1.25 * S
+VIAL_H = 2.9 * S
+LID_Y = DECK + VIAL_H
+LID_R = VIAL_R + 0.05 * S
+
+# Chassis & deck
+chassis = box(2.2 * S, 4.4 * S, (DECK - CHASSIS_BOTTOM), at=(0.0, 0.0, (DECK + CHASSIS_BOTTOM) / 2))
+  | mat("Steel_Dark", color=(0.180, 0.192, 0.216), metallic=0.85, roughness=0.52)
+
+deck = box(2.0 * S, 4.0 * S, 0.08 * S, at=(0.0, 0.0, DECK + 0.04 * S))
+  | mat("Steel_Mid", color=(0.275, 0.294, 0.325), metallic=0.80, roughness=0.45)
+
+front_glow = box(1.6 * S, 0.04 * S, 0.06 * S, at=(0.0, -2.22 * S, 1.2 * S))
+  | mat("Glow_Bio", color=(0.314, 0.922, 0.686), emissive=(0.314, 0.922, 0.686), emissive_strength=2.2)
+
+# 4 wheels + hubs
+def drone_wheel(sx, sy) = cyl(WHEEL_R, WHEEL_W, segs=16, axis=x, at=(sx * WHEEL_X, sy * WHEEL_Z, WHEEL_R))
+  | mat("Plastic_Black", color=(0.094, 0.098, 0.110), metallic=0.05, roughness=0.72)
+
+def drone_hub(sx, sy) = cyl(0.45 * S, 0.7 * S, segs=12, axis=x, at=(sx * WHEEL_X, sy * WHEEL_Z, WHEEL_R))
+  | mat("Steel_Light", color=(0.384, 0.408, 0.447), metallic=0.78, roughness=0.38)
+
+wheel_fl = drone_wheel(-1, -1)
+wheel_fr = drone_wheel(1, -1)
+wheel_bl = drone_wheel(-1, 1)
+wheel_br = drone_wheel(1, 1)
+hub_fl = drone_hub(-1, -1)
+hub_fr = drone_hub(1, -1)
+hub_bl = drone_hub(-1, 1)
+hub_br = drone_hub(1, 1)
+
+# Front sensor mast + head + green lens
+mast = box(0.5 * S, 0.5 * S, 1.2 * S, at=(0.0, -1.9 * S, DECK + 0.6 * S))
+  | mat("Steel_Dark", color=(0.180, 0.192, 0.216), metallic=0.85, roughness=0.52)
+
+head = box(0.9 * S, 0.6 * S, 0.5 * S, at=(0.0, -1.9 * S, DECK + 1.45 * S))
+  | mat("Steel_Mid", color=(0.275, 0.294, 0.325), metallic=0.80, roughness=0.45)
+
+lens = cyl(0.17 * S, 0.06 * S, segs=12, axis=y, at=(0.0, -2.23 * S, DECK + 1.45 * S))
+  | mat("Glow_Bio", color=(0.314, 0.922, 0.686), emissive=(0.314, 0.922, 0.686), emissive_strength=2.4)
+
+# Glass vial + 2 metal rims + lid + hinge pin + handle
+vial_glass = cyl(VIAL_R, VIAL_H, segs=18, axis=z, at=(0.0, 0.0, DECK + VIAL_H / 2))
+  | mat("Glass", color=(0.588, 0.784, 0.902), alpha=0.45, transmission=0.72, ior=1.45, roughness=0.08)
+
+rim_bot = cyl(VIAL_R + 0.07 * S, 0.22 * S, segs=18, axis=z, at=(0.0, 0.0, DECK + 0.11 * S))
+  | mat("Steel_Mid", color=(0.275, 0.294, 0.325), metallic=0.80, roughness=0.42)
+
+rim_top = cyl(VIAL_R + 0.07 * S, 0.22 * S, segs=18, axis=z, at=(0.0, 0.0, LID_Y - 0.11 * S))
+  | mat("Steel_Mid", color=(0.275, 0.294, 0.325), metallic=0.80, roughness=0.42)
+
+cargo = sphere(1.0 * S, at=(0.0, 0.0, DECK + 1.22 * S))
+  | mat("Cargo", color=(0.376, 0.306, 0.227), metallic=0.0, roughness=0.90)
+
+lid = cyl(LID_R, 0.20 * S, segs=18, axis=z, at=(0.0, 0.0, LID_Y + 0.10 * S))
+  | mat("Steel_Mid", color=(0.275, 0.294, 0.325), metallic=0.80, roughness=0.42)
+
+hinge_pin = cyl(0.11 * S, 1.6 * S, segs=10, axis=x, at=(0.0, LID_R, LID_Y + 0.10 * S))
+  | mat("Steel_Dark", color=(0.180, 0.192, 0.216), metallic=0.85, roughness=0.52)
+
+handle = box(0.7 * S, 0.20 * S, 0.12 * S, at=(0.0, -0.8 * S, LID_Y + 0.26 * S))
+  | mat("Plastic_Black", color=(0.094, 0.098, 0.110), metallic=0.05, roughness=0.72)

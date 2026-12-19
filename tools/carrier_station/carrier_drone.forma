@@ -1,0 +1,457 @@
+# CarrierDrone v4 (fully engineered mechanical crawler - zero floating parts!)
+# Every moving part rides on a real axle, sleeve, rail, or hydraulic cylinder:
+#   - Rear cab hinge: chassis mount_L/R + hinge_axle <- Cab_ear_L/R + Cab_bearing_L/R
+#   - Dual lift rams: track ball mounts -> live-aimed struts -> Cab_ball_L/R
+#   - Telescoping rake boom: chassis sleeve_L/R + collar_L/R <- long Boom_L/R rods + Boom_axle
+#   - Grapple rake: Boom_axle <- Rake_hub_L/R + Rake_arm_L/R + Rake_bar + Rake_tooth_1..5
+#   - Belly ejector: rear_beam + eject_cyl <- long Pusher_rod + Pusher_plate (shoes ride on tray_floor!)
+#
+# Z-up, floor at Z = 0, front faces -Y (maps to -Z in glTF/Roblox).
+
+# ============ 1. STATIC LOWER CHASSIS & TRACKS ============
+_track_prof = [
+  (-0.70, 0.00),
+  ( 0.72, 0.00),
+  ( 0.96, 0.24),
+  ( 0.96, 0.44),
+  ( 0.70, 0.68),
+  (-0.68, 0.68),
+  (-0.94, 0.44),
+  (-0.94, 0.24)
+]
+def track_belt(x0, x1) = extrude2d(_track_prof, x0, x1)
+  | rot(90, 0, 90)
+  | mat("Plastic_Black", color=(0.088, 0.092, 0.104), metallic=0.05, roughness=0.76)
+
+track_L = track_belt(-0.88, -0.50)
+track_R = track_belt(0.50, 0.88)
+
+def tread_top(sx, py) = box(0.40, 0.08, 0.05, at=(sx * 0.69, py, 0.69))
+  | mat("Steel_Dark", color=(0.155, 0.165, 0.188), metallic=0.55, roughness=0.62)
+
+tread_Lt1 = tread_top(-1, -0.48)
+tread_Lt2 = tread_top(-1, -0.16)
+tread_Lt3 = tread_top(-1,  0.16)
+tread_Lt4 = tread_top(-1,  0.48)
+tread_Rt1 = tread_top( 1, -0.48)
+tread_Rt2 = tread_top( 1, -0.16)
+tread_Rt3 = tread_top( 1,  0.16)
+tread_Rt4 = tread_top( 1,  0.48)
+
+def bogie_bar(sx) = box(0.08, 1.32, 0.24, at=(sx * 0.86, 0.02, 0.34))
+  | bevel("vertical", 0.03, segs=1)
+  | mat("Steel_Dark", color=(0.176, 0.188, 0.216), metallic=0.85, roughness=0.52)
+
+bogie_L = bogie_bar(-1)
+bogie_R = bogie_bar(1)
+
+def sprocket(sx, py) = cyl(0.24, 0.10, segs=12, axis=x, at=(sx * 0.86, py, 0.34))
+  | mat("Steel_Mid", color=(0.255, 0.275, 0.306), metallic=0.82, roughness=0.42)
+
+def sprocket_hub(sx, py) = cyl(0.11, 0.14, segs=8, axis=x, at=(sx * 0.86, py, 0.34))
+  | mat("Steel_Light", color=(0.373, 0.392, 0.431), metallic=0.80, roughness=0.35)
+
+Wheel_FL = sprocket(-1, -0.66)
+Wheel_RL = sprocket(-1,  0.68)
+Wheel_FR = sprocket( 1, -0.66)
+Wheel_RR = sprocket( 1,  0.68)
+hub_FL = sprocket_hub(-1, -0.66)
+hub_RL = sprocket_hub(-1,  0.68)
+hub_FR = sprocket_hub( 1, -0.66)
+hub_RR = sprocket_hub( 1,  0.68)
+
+def roller(sx, py) = cyl(0.12, 0.10, segs=10, axis=x, at=(sx * 0.86, py, 0.18))
+  | mat("Steel_Light", color=(0.373, 0.392, 0.431), metallic=0.78, roughness=0.40)
+
+rol_L1 = roller(-1, -0.28)
+rol_L2 = roller(-1,  0.02)
+rol_L3 = roller(-1,  0.32)
+rol_R1 = roller( 1, -0.28)
+rol_R2 = roller( 1,  0.02)
+rol_R3 = roller( 1,  0.32)
+
+# OPEN LOW CARGO TRAY bolted straight INTO inner walls of both tracks (-0.52..+0.52)!
+tray_floor = box(1.06, 1.48, 0.12, at=(0.0, 0.06, 0.20))
+  | mat("Plastic_Black", color=(0.068, 0.072, 0.082), metallic=0.05, roughness=0.84)
+
+def tray_rib(py) = box(1.00, 0.08, 0.04, at=(0.0, py, 0.27))
+  | mat("Steel_Mid", color=(0.255, 0.275, 0.306), metallic=0.80, roughness=0.48)
+
+tray_r1 = tray_rib(-0.36)
+tray_r2 = tray_rib( 0.02)
+tray_r3 = tray_rib( 0.40)
+
+# Solid REAR CROSS-BEAM connecting track_L, track_R, tray_floor, hinge mounts & eject_cyl!
+rear_beam = box(1.08, 0.24, 0.48, at=(0.0, 0.78, 0.40))
+  | bevel("vertical", 0.03, segs=1)
+  | mat("Steel_Dark", color=(0.176, 0.188, 0.216), metallic=0.85, roughness=0.52)
+
+# Heavy outer hinge brackets bolted onto track tops & rear beam (hold hinge_axle!)
+def hinge_mount(sx) = box(0.16, 0.30, 0.56, at=(sx * 0.52, 0.74, 0.50))
+  | bevel("top_rim", 0.03, segs=1)
+  | mat("Steel_Dark", color=(0.176, 0.188, 0.216), metallic=0.85, roughness=0.50)
+
+mount_L = hinge_mount(-1)
+mount_R = hinge_mount(1)
+
+hinge_axle = cyl(0.085, 1.30, segs=12, axis=x, at=(0.0, 0.74, 0.68))
+  | mat("Steel_Light", color=(0.373, 0.392, 0.431), metallic=0.82, roughness=0.35)
+
+# Lower fixed hydraulic ball-mounts for the live-aimed cab lift rams
+def lift_base_pin(sx) = cyl(0.07, 0.14, segs=10, axis=x, at=(sx * 0.52, -0.18, 0.62))
+  | mat("Steel_Light", color=(0.373, 0.392, 0.431), metallic=0.82, roughness=0.36)
+
+lift_base_L = lift_base_pin(-1)
+lift_base_R = lift_base_pin(1)
+
+# FIXED outer hydraulic boom sleeve housings welded to inner track walls (hold Boom_L/R!)
+def boom_sleeve(sx) = box(0.14, 0.96, 0.16, at=(sx * 0.44, -0.22, 0.52))
+  | bevel("vertical", 0.02, segs=1)
+  | mat("Steel_Dark", color=(0.176, 0.188, 0.216), metallic=0.85, roughness=0.52)
+
+sleeve_L = boom_sleeve(-1)
+sleeve_R = boom_sleeve(1)
+
+def boom_collar(sx) = box(0.16, 0.10, 0.18, at=(sx * 0.44, -0.68, 0.52))
+  | mat("Steel_Light", color=(0.373, 0.392, 0.431), metallic=0.80, roughness=0.38)
+
+collar_L = boom_collar(-1)
+collar_R = boom_collar(1)
+
+# FIXED rear hydraulic ejector cylinder bolted inside rear_beam (y=0.50..0.90, ZERO tail!)
+eject_cyl = cyl(0.115, 0.36, segs=12, axis=y, at=(0.0, 0.72, 0.44))
+  | mat("Steel_Mid", color=(0.255, 0.275, 0.306), metallic=0.82, roughness=0.44)
+
+eject_cap = cyl(0.128, 0.06, segs=12, axis=y, at=(0.0, 0.54, 0.44))
+  | mat("Steel_Light", color=(0.373, 0.392, 0.431), metallic=0.80, roughness=0.36)
+
+# ============ 2. TELESCOPING BOOM (Boom_* slides horizontally along Z inside sleeve_L/R!) ============
+# Exact 0.86-stud rods: at +0.68 extend back stays inside sleeve_L (-0.70..+0.26);
+# at -0.62 retract back stops at +0.74 (inside rear_beam!) - ZERO rear protrusion ever!
+def boom_rod(sx) = box(0.08, 0.86, 0.08, at=(sx * 0.44, -0.31, 0.52))
+  | mat("Steel_Light", color=(0.36, 0.39, 0.44), metallic=0.82, roughness=0.32)
+
+Boom_L = boom_rod(-1)
+Boom_R = boom_rod(1)
+
+# Front pivot axle RIDES directly on the tip of Boom_L/R (holds Rake_arm_L/R!)
+Boom_axle = cyl(0.065, 1.06, segs=10, axis=x, at=(0.0, -0.72, 0.52))
+  | mat("Steel_Light", color=(0.373, 0.392, 0.431), metallic=0.82, roughness=0.36)
+
+# ============ 3. INTERNAL EJECTOR PUSHER (Pusher_* slides forward on tray_floor!) ============
+# Main blade + bottom guide shoes resting flush on tray_floor (z = 0.26!) + long chrome rod inside eject_cyl!
+Pusher_plate = box(0.84, 0.10, 0.34, at=(0.0, 0.58, 0.44))
+  | bevel("top_rim", 0.02, segs=1)
+  | mat("Steel_Light", color=(0.373, 0.392, 0.431), metallic=0.82, roughness=0.36)
+
+def pusher_shoe(sx) = box(0.14, 0.16, 0.06, at=(sx * 0.34, 0.58, 0.29))
+  | mat("Steel_Dark", color=(0.176, 0.188, 0.216), metallic=0.85, roughness=0.50)
+
+Pusher_shoe_L = pusher_shoe(-1)
+Pusher_shoe_R = pusher_shoe(1)
+
+# 4-stage NESTED TELESCOPIC ejector ram (ZERO tail out the back, works natively in Roblox!)
+# All 4 tubes retracted sit inside y = 0.50..0.90 (hidden completely inside rear_beam!).
+# At full +1.35 push: stages slide +0.34 / +0.68 / +1.02 / +1.35 with >=0.06 overlap each!
+Pusher_s1 = cyl(0.092, 0.38, segs=12, axis=y, at=(0.0, 0.71, 0.44))
+  | mat("Steel_Light", color=(0.34, 0.37, 0.42), metallic=0.84, roughness=0.34)
+
+Pusher_s2 = cyl(0.074, 0.38, segs=12, axis=y, at=(0.0, 0.70, 0.44))
+  | mat("Steel_Light", color=(0.38, 0.41, 0.46), metallic=0.85, roughness=0.30)
+
+Pusher_s3 = cyl(0.056, 0.38, segs=10, axis=y, at=(0.0, 0.69, 0.44))
+  | mat("Steel_Light", color=(0.43, 0.46, 0.51), metallic=0.86, roughness=0.26)
+
+Pusher_s4 = cyl(0.040, 0.38, segs=10, axis=y, at=(0.0, 0.68, 0.44))
+  | mat("Steel_Light", color=(0.48, 0.51, 0.56), metallic=0.88, roughness=0.22)
+
+# ============ 4. CARGO (biomass corpse clamped inside belly bay) ============
+Cargo = sphere(0.36, at=(0.0, -0.22, 0.48))
+  | scale(1.12, 1.18, 0.68)
+  | mat("Cargo", color=(0.45, 0.34, 0.22), metallic=0.0, roughness=0.88)
+
+# ============ 5. HINGED UPPER CLAMSHELL CAB (Cab_* pivots on hinge_axle!) ============
+# Clean, uncluttered industrial crawler cab (v6) with iconic Alchemy Flask emblems:
+# calm smooth armor planes, stepped crown, clean visor brow, side hex+flask logo badges,
+# forward roof chevron, and ringed rear element capsule. Width <= 1.84, height <= 2.18.
+
+# 5a. Main sculpted hull (clean calm silhouette matching the station's visual language)
+_cab_prof = [
+  (-0.74, 0.80),
+  ( 0.84, 0.80),
+  ( 0.96, 0.94),
+  ( 0.96, 1.46),
+  ( 0.72, 1.72),
+  (-0.38, 1.72),
+  (-0.88, 1.28),
+  (-0.92, 1.02)
+]
+Cab_body = extrude2d(_cab_prof, -0.57, 0.57)
+  | rot(90, 0, 90)
+  | mat("Steel_Dark", color=(0.170, 0.182, 0.210), metallic=0.85, roughness=0.50)
+
+# Subtle tapered upper shoulder crown (clean two-tier silhouette, zero clutter!)
+_crown_prof = [
+  (-0.74, 1.38),
+  ( 0.72, 1.38),
+  ( 0.78, 1.56),
+  ( 0.58, 1.78),
+  (-0.34, 1.78),
+  (-0.76, 1.44)
+]
+Cab_crown = extrude2d(_crown_prof, -0.47, 0.47)
+  | rot(90, 0, 90)
+  | mat("Steel_Mid", color=(0.250, 0.270, 0.304), metallic=0.82, roughness=0.44)
+
+# REAL hinge ears & round bearing sleeves connecting Cab_body down onto hinge_axle!
+def cab_hinge_ear(sx) = box(0.10, 0.24, 0.22, at=(sx * 0.36, 0.74, 0.76))
+  | mat("Steel_Mid", color=(0.255, 0.275, 0.306), metallic=0.82, roughness=0.42)
+
+def cab_bearing(sx) = cyl(0.12, 0.12, segs=12, axis=x, at=(sx * 0.36, 0.74, 0.68))
+  | mat("Steel_Light", color=(0.373, 0.392, 0.431), metallic=0.82, roughness=0.35)
+
+Cab_ear_L = cab_hinge_ear(-1)
+Cab_ear_R = cab_hinge_ear(1)
+Cab_bearing_L = cab_bearing(-1)
+Cab_bearing_R = cab_bearing(1)
+
+# Upper ball-mounts bolted to underside of Cab_body for the live-aimed lift rams
+def lift_top_pin(sx) = cyl(0.065, 0.12, segs=10, axis=x, at=(sx * 0.52, -0.26, 0.80))
+  | mat("Steel_Light", color=(0.373, 0.392, 0.431), metallic=0.82, roughness=0.36)
+
+Cab_lift_top_L = lift_top_pin(-1)
+Cab_lift_top_R = lift_top_pin(1)
+
+# Underside clamping jaw ribs (physically bite down onto Cargo!)
+def clamp_jaw(py) = box(0.88, 0.10, 0.14, at=(0.0, py, 0.74))
+  | bevel("vertical", 0.02, segs=1)
+  | mat("Steel_Light", color=(0.373, 0.392, 0.431), metallic=0.82, roughness=0.40)
+
+Cab_jaw_1 = clamp_jaw(-0.48)
+Cab_jaw_2 = clamp_jaw(-0.08)
+Cab_jaw_3 = clamp_jaw( 0.32)
+
+# 5b. FRONT: clean cantilevered visor brow + single expressive wide glowing visor bar
+_brow_prof = [
+  (-0.97, 1.22),
+  (-0.78, 1.22),
+  (-0.74, 1.31),
+  (-0.93, 1.31)
+]
+Cab_brow = extrude2d(_brow_prof, -0.50, 0.50)
+  | rot(90, 0, 90)
+  | mat("Steel_Light", color=(0.360, 0.382, 0.425), metallic=0.80, roughness=0.36)
+
+Cab_visor_slot = box(0.90, 0.10, 0.12, at=(0.0, -0.89, 1.15))
+  | mat("Plastic_Black", color=(0.055, 0.058, 0.068), metallic=0.05, roughness=0.84)
+
+# Single crisp friendly-industrial visor band (clean chamfered bar, NOT boxy squares or angry slits)
+_visor_prof = [
+  (-0.34, 1.125),
+  ( 0.34, 1.125),
+  ( 0.39, 1.165),
+  ( 0.39, 1.180),
+  (-0.39, 1.180),
+  (-0.39, 1.165)
+]
+Cab_Glow_visor = extrude2d(_visor_prof, 0.915, 0.952)
+  | rot(90, 0, 0)
+  | mat("Glow_White", color=(1.0, 1.0, 1.0), emissive=(1.0, 1.0, 1.0), emissive_strength=2.2)
+
+# Clean lower front intake grill
+Cab_grille = box(0.76, 0.08, 0.18, at=(0.0, -0.86, 0.98))
+  | mat("Plastic_Black", color=(0.058, 0.062, 0.072), metallic=0.05, roughness=0.84)
+
+Cab_bumper = box(0.92, 0.08, 0.07, at=(0.0, -0.88, 0.87))
+  | bevel("vertical", 0.02, segs=1)
+  | mat("Steel_Mid", color=(0.250, 0.270, 0.304), metallic=0.82, roughness=0.42)
+
+# Sleek wide recessed hood accent line (replaces square white patch!)
+_hood_pad_prof = [
+  (-0.74, 1.40),
+  (-0.62, 1.505),
+  (-0.642, 1.530),
+  (-0.762, 1.425)
+]
+Cab_hood_pad = extrude2d(_hood_pad_prof, -0.34, 0.34)
+  | rot(90, 0, 90)
+  | mat("Steel_Mid", color=(0.245, 0.265, 0.300), metallic=0.82, roughness=0.42)
+
+_hood_mark_prof = [
+  (-0.695, 1.452),
+  (-0.655, 1.487),
+  (-0.674, 1.508),
+  (-0.714, 1.473)
+]
+Cab_Glow_hood = extrude2d(_hood_mark_prof, -0.26, 0.26)
+  | rot(90, 0, 90)
+  | mat("Glow_White", color=(1.0, 1.0, 1.0), emissive=(1.0, 1.0, 1.0), emissive_strength=2.1)
+
+# 5c. SIDE: clean smooth armor cheeks + ICONIC embossed Hex Alchemy Flask emblem!
+_side_plate_prof = [
+  (-0.74, 0.89),
+  ( 0.82, 0.89),
+  ( 0.88, 1.00),
+  ( 0.88, 1.42),
+  ( 0.68, 1.62),
+  (-0.34, 1.62),
+  (-0.76, 1.24)
+]
+def side_plate(x0, x1) = extrude2d(_side_plate_prof, x0, x1)
+  | rot(90, 0, 90)
+  | mat("Steel_Mid", color=(0.240, 0.260, 0.294), metallic=0.82, roughness=0.46)
+
+Cab_side_L = side_plate(-0.61, -0.57)
+Cab_side_R = side_plate( 0.57,  0.61)
+
+# Clean staggered horizontal side stripes (echoes station's side stripes, zero icon clash!)
+def side_stripe_pl(px, py, len_y, pz, h_z) = box(0.032, len_y, h_z, at=(px, py, pz))
+  | mat("Panel_Light", color=(0.690, 0.714, 0.753), metallic=0.12, roughness=0.46)
+
+def side_stripe_gl(px, py, len_y, pz, h_z) = box(0.034, len_y, h_z, at=(px, py, pz))
+  | mat("Glow_White", color=(1.0, 1.0, 1.0), emissive=(1.0, 1.0, 1.0), emissive_strength=2.1)
+
+Cab_stripe_L1 = side_stripe_pl(-0.618,  0.04, 0.78, 1.35, 0.062)
+Cab_Glow_stripe_L2 = side_stripe_gl(-0.620, -0.04, 0.80, 1.245, 0.044)
+Cab_stripe_L3 = side_stripe_pl(-0.618,  0.02, 0.54, 1.15, 0.044)
+
+Cab_stripe_R1 = side_stripe_pl( 0.618,  0.04, 0.78, 1.35, 0.062)
+Cab_Glow_stripe_R2 = side_stripe_gl( 0.620, -0.04, 0.80, 1.245, 0.044)
+Cab_stripe_R3 = side_stripe_pl( 0.618,  0.02, 0.54, 1.15, 0.044)
+
+# 5d. TOP: clean recessed roof panel with iconic forward carrier chevron emblem!
+Cab_roof_pad = box(0.76, 0.72, 0.05, at=(0.0, 0.10, 1.795))
+  | bevel("top_rim", 0.02, segs=1)
+  | mat("Steel_Dark", color=(0.160, 0.172, 0.198), metallic=0.85, roughness=0.48)
+
+# Forward-pointing chevron logo on roof (clean industrial direction marker!)
+_chev_prof = [
+  ( 0.00, -0.14),
+  ( 0.24,  0.10),
+  ( 0.24,  0.22),
+  ( 0.00, -0.02),
+  (-0.24,  0.22),
+  (-0.24,  0.10)
+]
+Cab_roof_chev = extrude2d(_chev_prof, 1.815, 1.845)
+  | mat("Panel_Light", color=(0.690, 0.714, 0.753), metallic=0.12, roughness=0.46)
+
+_chev2_prof = [
+  ( 0.00,  0.08),
+  ( 0.20,  0.28),
+  ( 0.20,  0.37),
+  ( 0.00,  0.17),
+  (-0.20,  0.37),
+  (-0.20,  0.28)
+]
+Cab_Glow_chev = extrude2d(_chev2_prof, 1.815, 1.845)
+  | mat("Glow_White", color=(1.0, 1.0, 1.0), emissive=(1.0, 1.0, 1.0), emissive_strength=2.1)
+
+# 5e. REAR: clean glass element capsule with twin cradle rings + simple tail bar
+Cab_elem_glass = cyl(0.185, 0.74, segs=16, axis=x, at=(0.0, 0.76, 1.62))
+  | mat("Glass", color=(0.88, 0.94, 0.96), alpha=0.45, transmission=0.72, ior=1.45, roughness=0.08)
+
+Cab_Glow_elem_core = cyl(0.11, 0.66, segs=12, axis=x, at=(0.0, 0.76, 1.62))
+  | mat("Glow_White", color=(1.0, 1.0, 1.0), emissive=(1.0, 1.0, 1.0), emissive_strength=2.2)
+
+def elem_cap(px) = cyl(0.22, 0.09, segs=16, axis=x, at=(px, 0.76, 1.62))
+  | mat("Steel_Light", color=(0.373, 0.392, 0.431), metallic=0.80, roughness=0.36)
+
+Cab_elem_cap_L = elem_cap(-0.40)
+Cab_elem_cap_R = elem_cap(0.40)
+
+def cage_ring(px) = cyl(0.205, 0.07, segs=16, axis=x, at=(px, 0.76, 1.62))
+  | mat("Steel_Mid", color=(0.255, 0.275, 0.306), metallic=0.82, roughness=0.42)
+
+Cab_ring_L = cage_ring(-0.18)
+Cab_ring_R = cage_ring( 0.18)
+
+Cab_rear_vent = box(0.74, 0.08, 0.26, at=(0.0, 0.955, 1.09))
+  | mat("Plastic_Black", color=(0.058, 0.062, 0.072), metallic=0.05, roughness=0.84)
+
+Cab_Glow_rear = box(0.64, 0.05, 0.05, at=(0.0, 0.975, 1.32))
+  | mat("Glow_White", color=(1.0, 1.0, 1.0), emissive=(1.0, 1.0, 1.0), emissive_strength=2.1)
+
+# 5f. Clean swept tapered antenna masts with slim glowing tip blades
+_mast_prof = [
+  (0.63, 1.02),
+  (0.84, 1.02),
+  (0.87, 1.24),
+  (0.835, 1.94),
+  (0.75, 1.94),
+  (0.705, 1.30)
+]
+def mast_fin(x0, x1) = extrude2d(_mast_prof, x0, x1)
+  | rot(90, 0, 90)
+  | mat("Steel_Light", color=(0.355, 0.378, 0.420), metallic=0.80, roughness=0.38)
+
+Cab_mast_L = mast_fin(-0.70, -0.62)
+Cab_mast_R = mast_fin( 0.62,  0.70)
+
+def mast_cap(px) = box(0.105, 0.12, 0.05, at=(px, 0.795, 1.955))
+  | mat("Steel_Mid", color=(0.245, 0.265, 0.300), metallic=0.82, roughness=0.40)
+
+Cab_mast_cap_L = mast_cap(-0.66)
+Cab_mast_cap_R = mast_cap(0.66)
+
+_beacon_prof = [
+  (0.76, 1.97),
+  (0.835, 1.97),
+  (0.82, 2.16),
+  (0.77, 2.16)
+]
+def mast_beacon(x0, x1) = extrude2d(_beacon_prof, x0, x1)
+  | rot(90, 0, 90)
+  | mat("Glow_White", color=(1.0, 1.0, 1.0), emissive=(1.0, 1.0, 1.0), emissive_strength=2.3)
+
+Cab_Glow_mast_L = mast_beacon(-0.695, -0.625)
+Cab_Glow_mast_R = mast_beacon( 0.625,  0.695)
+
+# Belly worklight strip tucked flush into front chin underside
+Cab_Glow_belly = box(0.60, 0.07, 0.05, at=(0.0, -0.66, 0.79))
+  | mat("Glow_White", color=(1.0, 1.0, 1.0), emissive=(1.0, 1.0, 1.0), emissive_strength=2.0)
+
+# ============ 6. FRONT ARTICULATED GRAPPLE RAKE (Rake_* pivots directly on Boom_axle!) ============
+def rake_hub(sx) = cyl(0.095, 0.14, segs=12, axis=x, at=(sx * 0.44, -0.72, 0.52))
+  | mat("Steel_Mid", color=(0.255, 0.275, 0.306), metallic=0.82, roughness=0.40)
+
+Rake_hub_L = rake_hub(-1)
+Rake_hub_R = rake_hub(1)
+
+_arm_prof = [
+  (-1.14, 0.56),
+  (-0.72, 0.46),
+  (-0.72, 0.58),
+  (-1.18, 0.68),
+  (-1.32, 0.44),
+  (-1.22, 0.40)
+]
+def rake_arm(x0, x1) = extrude2d(_arm_prof, x0, x1)
+  | rot(90, 0, 90)
+  | mat("Steel_Mid", color=(0.255, 0.275, 0.306), metallic=0.82, roughness=0.42)
+
+Rake_arm_L = rake_arm(-0.49, -0.39)
+Rake_arm_R = rake_arm(0.39, 0.49)
+
+Rake_bar = box(1.26, 0.16, 0.14, at=(0.0, -1.24, 0.54))
+  | bevel("vertical", 0.025, segs=1)
+  | mat("Steel_Light", color=(0.373, 0.392, 0.431), metallic=0.78, roughness=0.38)
+
+_tine_prof = [
+  (-1.26, 0.58),
+  (-1.44, 0.46),
+  (-1.50, 0.22),
+  (-1.42, 0.08),
+  (-1.36, 0.16),
+  (-1.36, 0.38),
+  (-1.20, 0.50)
+]
+def rake_tooth(px) = extrude2d(_tine_prof, px - 0.035, px + 0.035)
+  | rot(90, 0, 90)
+  | mat("Steel_Dark", color=(0.176, 0.188, 0.216), metallic=0.85, roughness=0.46)
+
+Rake_tooth_1 = rake_tooth(-0.48)
+Rake_tooth_2 = rake_tooth(-0.24)
+Rake_tooth_3 = rake_tooth(0.0)
+Rake_tooth_4 = rake_tooth(0.24)
+Rake_tooth_5 = rake_tooth(0.48)

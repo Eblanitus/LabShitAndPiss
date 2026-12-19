@@ -1,0 +1,72 @@
+# Approximate 1:1 silhouette blockout of DroneStationTemplate (Mortar)
+# Exact footprint from Towers.luau: trapezoid near=22.75, far=26.6, depth=22.05, climbHeight=5.
+# Module layout from Towers.luau / TowerModels.luau:
+#   left: element storage tank (StorBody + StorRoof)
+#   center: sealed factory (FacBody + FacUpper + CoreSlab) + cooling tower (AddCoolTower)
+#   right: launch tower + hatch (TwrBody + TwrRoof + HatchLidRingGlow)
+# NOTE: Real mesh lives in place/game.rbxl; this is a scale blockout for visual comparison.
+
+# Trapezoid base (DSFoot)
+_trap = [
+  (-11.375, -11.025),
+  ( 11.375, -11.025),
+  ( 13.300,  11.025),
+  (-13.300,  11.025)
+]
+ds_foot = extrude2d(_trap, 0.0, 1.4)
+  | bevel("top_rim", 0.35, segs=1)
+  | mat("Steel_Dark", color=(0.168, 0.168, 0.188), metallic=0.80, roughness=0.58)
+
+_trap_deck = [
+  (-10.6, -10.2),
+  ( 10.6, -10.2),
+  ( 12.2,  10.2),
+  (-12.2,  10.2)
+]
+ds_deck = extrude2d(_trap_deck, 1.4, 2.2)
+  | bevel("top_rim", 0.25, segs=1)
+  | mat("Steel_Mid", color=(0.259, 0.282, 0.318), metallic=0.78, roughness=0.48)
+
+# Left module: element storage
+stor_body = box(6.8, 12.4, 4.6, at=(-7.2, 0.6, 4.5))
+  | bevel("all", 0.35, segs=1)
+  | mat("Steel_Dark", color=(0.168, 0.168, 0.188), metallic=0.80, roughness=0.55)
+
+stor_tank = cyl(2.6, 6.2, segs=16, axis=z, at=(-7.2, -1.6, 7.2))
+  | mat("Steel_Light", color=(0.353, 0.380, 0.420), metallic=0.75, roughness=0.42)
+
+core_slab = box(1.2, 7.2, 0.9, at=(-7.2, -5.7, 4.6))
+  | mat("Glow_White", color=(1.0, 1.0, 1.0), emissive=(1.0, 1.0, 1.0), emissive_strength=2.0)
+
+# Center module: factory hall + cooling tower
+fac_body = box(8.2, 13.6, 5.4, at=(0.0, 1.2, 4.9))
+  | bevel("all", 0.40, segs=1)
+  | mat("Steel_Mid", color=(0.259, 0.282, 0.318), metallic=0.78, roughness=0.48)
+
+fac_upper = box(6.2, 9.2, 2.6, at=(0.0, 2.4, 8.6))
+  | bevel("top_rim", 0.35, segs=1)
+  | mat("Steel_Dark", color=(0.168, 0.168, 0.188), metallic=0.80, roughness=0.55)
+
+fac_glow = box(5.4, 0.35, 0.55, at=(0.0, -5.65, 5.8))
+  | mat("Glow_White", color=(1.0, 1.0, 1.0), emissive=(1.0, 1.0, 1.0), emissive_strength=2.2)
+
+cool_tower = cone(2.3, 1.5, 5.2, at=(-1.2, 6.4, 11.4))
+  | mat("Steel_Light", color=(0.353, 0.380, 0.420), metallic=0.72, roughness=0.45)
+
+cool_stripe = cyl(1.92, 0.45, segs=20, axis=z, at=(-1.2, 6.4, 11.6))
+  | mat("Glow_White", color=(1.0, 1.0, 1.0), emissive=(1.0, 1.0, 1.0), emissive_strength=2.0)
+
+# Right module: drone launch bay + top hatch
+twr_body = box(6.8, 12.6, 5.2, at=(7.2, 0.4, 4.8))
+  | bevel("all", 0.35, segs=1)
+  | mat("Steel_Dark", color=(0.168, 0.168, 0.188), metallic=0.80, roughness=0.55)
+
+twr_roof = box(5.8, 9.8, 1.1, at=(7.2, 0.4, 7.8))
+  | bevel("top_rim", 0.25, segs=1)
+  | mat("Steel_Light", color=(0.353, 0.380, 0.420), metallic=0.75, roughness=0.42)
+
+hatch_ring = pipe(2.25, 1.75, 0.35, at=(7.2, -0.6, 8.5))
+  | mat("Glow_White", color=(1.0, 1.0, 1.0), emissive=(1.0, 1.0, 1.0), emissive_strength=2.2)
+
+hatch_pit = cyl(1.72, 0.20, segs=18, axis=z, at=(7.2, -0.6, 8.38))
+  | mat("Plastic_Black", color=(0.051, 0.055, 0.067), metallic=0.05, roughness=0.8)

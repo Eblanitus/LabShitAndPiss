@@ -1,0 +1,572 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>CarrierStation v5 — Live Respawn Animation</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    color: var(--foreground, #e6e8ec);
+    font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+    font-size: 13px;
+  }
+  .wrap { width: 100%; display: flex; flex-direction: column; gap: 7px; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+  .group { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+  .spacer { flex: 1 1 auto; }
+  button, label.btn {
+    appearance: none;
+    border: 1px solid var(--border, rgba(255,255,255,0.14));
+    background: var(--secondary, rgba(255,255,255,0.06));
+    color: var(--secondary-foreground, var(--foreground, #e6e8ec));
+    border-radius: var(--radius, 6px);
+    padding: 4px 8px;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    user-select: none;
+    transition: background 0.12s, border-color 0.12s;
+  }
+  button:hover, label.btn:hover { background: var(--accent, rgba(255,255,255,0.12)); }
+  button.active {
+    background: var(--primary, #3b82f6);
+    color: var(--primary-foreground, #fff);
+    border-color: var(--primary, #3b82f6);
+  }
+  button.play {
+    background: #10b981;
+    color: #052e16;
+    border-color: #10b981;
+    font-weight: 600;
+  }
+  button.play:hover { background: #34d399; }
+  input[type="file"] { display: none; }
+  .dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    margin-right: 4px;
+    vertical-align: -1px;
+  }
+  .stage {
+    position: relative;
+    width: 100%;
+    height: 440px;
+    border-radius: var(--radius, 8px);
+    overflow: hidden;
+    background: radial-gradient(circle at 50% 35%, #2b303a 0%, #171a20 75%, #111318 100%);
+    border: 1px solid var(--border, rgba(255,255,255,0.1));
+  }
+  .stage.light {
+    background: radial-gradient(circle at 50% 35%, #f4f6f9 0%, #dfe4ec 78%, #cfd6e0 100%);
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+  .hud {
+    position: absolute;
+    left: 10px;
+    bottom: 8px;
+    padding: 5px 9px;
+    border-radius: 6px;
+    background: rgba(16, 18, 24, 0.78);
+    color: #dfe4ec;
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+    font-size: 11px;
+    line-height: 1.45;
+    pointer-events: none;
+    backdrop-filter: blur(4px);
+  }
+  .stage.light .hud { background: rgba(255, 255, 255, 0.86); color: #1f2430; }
+  .legend {
+    position: absolute;
+    right: 10px;
+    top: 8px;
+    padding: 5px 8px;
+    border-radius: 6px;
+    background: rgba(16, 18, 24, 0.72);
+    color: #dfe4ec;
+    font-size: 11px;
+    line-height: 1.5;
+    pointer-events: none;
+  }
+  .stage.light .legend { background: rgba(255, 255, 255, 0.84); color: #1f2430; }
+  .sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar">
+    <div class="group">
+      <button class="play" id="btnPlayL">▶ Респавн Л</button>
+      <button class="play" id="btnPlayR">▶ Респавн П</button>
+      <button id="btnDoors">Опустить ворота</button>
+    </div>
+    <div class="spacer"></div>
+    <div class="group">
+      <button data-view="iso" class="active">ISO</button>
+      <button data-view="front">Спереди</button>
+      <button data-view="side">Сбоку</button>
+      <button data-view="top">Сверху</button>
+      <button data-view="game">Игровая</button>
+    </div>
+  </div>
+  <div class="bar">
+    <div class="group">
+      <span style="font-size:11px;opacity:0.7;margin-right:2px;">Элемент:</span>
+      <button data-el="none" class="active"><span class="dot" style="background:#ffffff;border:1px solid #888"></span>Пусто</button>
+      <button data-el="fire"><span class="dot" style="background:#ff8c00"></span>Огонь</button>
+      <button data-el="water"><span class="dot" style="background:#286eff"></span>Вода</button>
+      <button data-el="poison"><span class="dot" style="background:#64ff14"></span>Яд</button>
+      <button data-el="plasma"><span class="dot" style="background:#8c46c8"></span>Плазма</button>
+    </div>
+    <div class="spacer"></div>
+    <div class="group">
+      <button id="btnFpv">FPV (макет)</button>
+      <button id="btnColba">Колба (GLB)</button>
+      <button id="btnSpin">↻</button>
+      <button id="btnTheme">Светлый</button>
+    </div>
+  </div>
+  <div class="stage" id="stage">
+    <div class="legend">
+      <div><span class="sw" style="background:#38bdf8"></span>Станция П (7.4×5.6, ворота 2.0×2.48)</div>
+      <div><span class="sw" style="background:#e5e7eb"></span>Гусеничный дрон (1.74×2.48×2.13)</div>
+      <div id="legFpv" style="display:none"><span class="sw" style="background:#ef4444"></span>FPV-станция (макет 26.6×22.05)</div>
+      <div id="legColba" style="display:none"><span class="sw" style="background:#f59e0b"></span>Колба colba_l0.glb (10.2)</div>
+    </div>
+    <div class="hud" id="hud">Загрузка…</div>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+const STATION_B64 = "__STATION_B64__";
+const DRONE_B64 = "__DRONE_B64__";
+const FPV_B64 = "__FPV_B64__";
+const COLBA_B64 = "__COLBA_B64__";
+
+const EL_COLORS = {
+  none:   { glow: 0xffffff, glass: 0xe0f0f5 },
+  fire:   { glow: 0xff8c00, glass: 0xffc070 },
+  water:  { glow: 0x286eff, glass: 0x7cb0ff },
+  poison: { glow: 0x64ff14, glass: 0xb6ff88 },
+  plasma: { glow: 0x8c46c8, glass: 0xc89aff },
+};
+
+const stage = document.getElementById("stage");
+const hud = document.getElementById("hud");
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, localClippingEnabled: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.22;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+stage.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(38, 1, 0.05, 500);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.07;
+controls.maxPolarAngle = Math.PI * 0.495;
+
+// Clip plane so blast doors sink cleanly DOWN into the floor slot!
+const doorClipPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.04);
+
+// Studio lights
+scene.add(new THREE.HemisphereLight(0xdbe8ff, 0x262a34, 1.0));
+const key = new THREE.DirectionalLight(0xffffff, 2.25);
+key.position.set(14, 24, 18);
+key.castShadow = true;
+key.shadow.mapSize.set(1024, 1024);
+key.shadow.camera.left = -28; key.shadow.camera.right = 28;
+key.shadow.camera.top = 28; key.shadow.camera.bottom = -28;
+scene.add(key);
+const fill = new THREE.DirectionalLight(0xb8d0ff, 0.9);
+fill.position.set(-16, 10, -8);
+scene.add(fill);
+const rim = new THREE.DirectionalLight(0xffffff, 0.7);
+rim.position.set(-4, 14, -22);
+scene.add(rim);
+
+// Subtle bay interior lights (brighten when doors open!)
+const bayLightL = new THREE.PointLight(0xffffff, 0, 5.5);
+bayLightL.position.set(-1.18, 1.5, -1.6);
+scene.add(bayLightL);
+const bayLightR = new THREE.PointLight(0xffffff, 0, 5.5);
+bayLightR.position.set(1.18, 1.5, -1.6);
+scene.add(bayLightR);
+
+const grid = new THREE.GridHelper(60, 60, 0x4b5563, 0x2a303c);
+grid.position.y = 0.001;
+scene.add(grid);
+
+const shadowPlane = new THREE.Mesh(
+  new THREE.PlaneGeometry(120, 120),
+  new THREE.ShadowMaterial({ opacity: 0.34 })
+);
+shadowPlane.rotation.x = -Math.PI / 2;
+shadowPlane.receiveShadow = true;
+scene.add(shadowPlane);
+
+const cellFrame = new THREE.LineSegments(
+  new THREE.EdgesGeometry(new THREE.BoxGeometry(7.4, 0.02, 5.6)),
+  new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.75 })
+);
+cellFrame.position.y = 0.015;
+scene.add(cellFrame);
+
+function b64ToBuffer(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes.buffer;
+}
+
+const loader = new GLTFLoader();
+const glowMats = [];
+const glassMats = [];
+const panelMats = [];
+
+function registerTintMaterial(obj, mc) {
+  const meshLow = (obj.name || "").toLowerCase();
+  const matLow = (mc.name || "").toLowerCase();
+  const isGlow = matLow.includes("glow") || meshLow.includes("glow");
+  const isGlass = matLow.includes("glass") || meshLow.includes("glass");
+  const isPanel = matLow.includes("panel_light");
+
+  if (isGlow) {
+    mc.toneMapped = false;
+    mc.metalness = 0.0;
+    mc.roughness = 0.6;
+    mc.color.setHex(0xdfe4ec).multiplyScalar(0.3);
+    if (mc.emissive) mc.emissive.setHex(0xffffff);
+    mc.emissiveIntensity = 0.8;
+    glowMats.push(mc);
+  } else if (isGlass) {
+    mc.transmission = 0;
+    mc.transparent = true;
+    mc.opacity = 0.42;
+    mc.roughness = 0.14;
+    mc.metalness = 0.05;
+    mc.depthWrite = false;
+    glassMats.push(mc);
+  } else if (isPanel) {
+    mc.userData.origColor = mc.color.clone();
+    panelMats.push(mc);
+  } else if (mc.transmission && mc.transmission > 0) {
+    mc.transparent = true;
+    mc.opacity = 0.45;
+  }
+}
+const doorParts = { L: [], R: [] };
+const drones = { L: null, R: null };
+const animState = {
+  L: { active: false, t: 0 },
+  R: { active: false, t: 0 },
+  doorsOpen: false,
+  doorPos: { L: 0, R: 0 }, // 0 = closed, 1 = open
+};
+const DOCK_Z = 1.45;
+const INSIDE_Z = -1.55;
+const DOOR_SLIDE_Y = -2.32; // slides DOWN into the floor slot!
+
+let fpvGroup = null;
+let colbaGroup = null;
+let stationSize = new THREE.Vector3();
+let droneSize = new THREE.Vector3();
+
+function prepStation(root) {
+  root.traverse((obj) => {
+    if (!obj.isMesh) return;
+    obj.castShadow = true;
+    obj.receiveShadow = true;
+    const nm = obj.name || "";
+    const low = nm.toLowerCase();
+    const isDoorL = nm === "Door_L" || nm === "Glow_door_L";
+    const isDoorR = nm === "Door_R" || nm === "Glow_door_R";
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    mats.forEach((m) => {
+      const mc = m.clone();
+      registerTintMaterial(obj, mc);
+      if (isDoorL || isDoorR) {
+        mc.clippingPlanes = [doorClipPlane];
+        mc.clipShadows = true;
+      }
+      obj.material = mc;
+    });
+    if (isDoorL) doorParts.L.push({ obj, baseY: obj.position.y });
+    if (isDoorR) doorParts.R.push({ obj, baseY: obj.position.y });
+  });
+}
+
+function prepDrone(root) {
+  root.traverse((obj) => {
+    if (!obj.isMesh) return;
+    obj.castShadow = true;
+    obj.receiveShadow = true;
+    const low = (obj.name || "").toLowerCase();
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    mats.forEach((m) => {
+      const mc = m.clone();
+      registerTintMaterial(obj, mc);
+      obj.material = mc;
+    });
+  });
+}
+
+function setElement(keyName) {
+  const c = EL_COLORS[keyName];
+  const isNone = keyName === "none";
+  document.querySelectorAll("[data-el]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.el === keyName);
+  });
+  glowMats.forEach((m) => {
+    m.color.setHex(isNone ? 0xdfe4ec : c.glow).multiplyScalar(isNone ? 0.3 : 0.25);
+    if (m.emissive) m.emissive.setHex(c.glow);
+    m.emissiveIntensity = isNone ? 0.8 : 0.92;
+  });
+  glassMats.forEach((m) => {
+    m.color.setHex(c.glass);
+    if (m.emissive) m.emissive.setHex(isNone ? 0x000000 : c.glow);
+    m.emissiveIntensity = isNone ? 0.0 : 0.18;
+  });
+  panelMats.forEach((m) => {
+    if (isNone) {
+      m.color.copy(m.userData.origColor);
+      if (m.emissive) m.emissive.setHex(0x000000);
+      m.emissiveIntensity = 0.0;
+    } else {
+      m.color.setHex(c.glow);
+      if (m.emissive) m.emissive.setHex(c.glow);
+      m.emissiveIntensity = 0.18;
+    }
+  });
+  bayLightL.color.setHex(c.glow);
+  bayLightR.color.setHex(c.glow);
+}
+
+function updateSize() {
+  const w = stage.clientWidth || 700;
+  const h = stage.clientHeight || 440;
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h, false);
+}
+new ResizeObserver(updateSize).observe(stage);
+updateSize();
+
+function setView(mode) {
+  document.querySelectorAll("[data-view]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.view === mode);
+  });
+  const showFpv = fpvGroup && fpvGroup.visible;
+  const showColba = colbaGroup && colbaGroup.visible;
+  const center = showFpv
+    ? new THREE.Vector3(0, 3.0, -7.5)
+    : (showColba ? new THREE.Vector3(-4, 2.5, 0) : new THREE.Vector3(0, 1.85, 0.25));
+  const d = showFpv ? 44 : (showColba ? 24 : 12.2);
+  controls.target.copy(center);
+  if (mode === "iso") camera.position.set(center.x + d * 0.65, center.y + d * 0.50, center.z + d * 0.78);
+  else if (mode === "front") camera.position.set(center.x, center.y + d * 0.14, center.z + d * 1.12);
+  else if (mode === "side") camera.position.set(center.x + d * 1.15, center.y + d * 0.18, center.z);
+  else if (mode === "top") camera.position.set(center.x, center.y + d * 1.40, center.z + 0.05);
+  else if (mode === "game") {
+    const g = showFpv ? 52 : 21;
+    camera.position.set(center.x + g * 0.35, center.y + g * 0.78, center.z + g * 0.62);
+  }
+  controls.update();
+}
+
+function startRespawn(side) {
+  const s = animState[side];
+  s.active = true;
+  s.t = 0;
+  if (drones[side]) {
+    drones[side].position.z = INSIDE_Z;
+    drones[side].visible = false;
+  }
+}
+
+function applyDoor(side, amount) {
+  doorParts[side].forEach(({ obj, baseY }) => {
+    obj.position.y = baseY + DOOR_SLIDE_Y * amount;
+  });
+  const light = side === "L" ? bayLightL : bayLightR;
+  light.intensity = amount * 5.5;
+}
+
+// Ease helper
+function smoothstep(t) {
+  t = Math.max(0, Math.min(1, t));
+  return t * t * (3 - 2 * t);
+}
+
+// Load Station + 2 Drones + FPV blockout + Colba GLB
+loader.parse(b64ToBuffer(STATION_B64), "", (gltf) => {
+  const st = gltf.scene;
+  prepStation(st);
+  const box = new THREE.Box3().setFromObject(st);
+  const c = box.getCenter(new THREE.Vector3());
+  st.position.set(-c.x, -box.min.y, -c.z);
+  box.setFromObject(st);
+  box.getSize(stationSize);
+  scene.add(st);
+
+  loader.parse(b64ToBuffer(DRONE_B64), "", (dGltf) => {
+    const d1 = dGltf.scene;
+    prepDrone(d1);
+    const db = new THREE.Box3().setFromObject(d1);
+    const dc = db.getCenter(new THREE.Vector3());
+    d1.position.set(-dc.x, -db.min.y, -dc.z);
+    db.setFromObject(d1);
+    db.getSize(droneSize);
+
+    const gL = new THREE.Group();
+    gL.add(d1);
+    gL.position.set(-1.18, 0, DOCK_Z);
+    scene.add(gL);
+    drones.L = gL;
+
+    const gR = new THREE.Group();
+    gR.add(d1.clone(true));
+    gR.position.set(1.18, 0, INSIDE_Z);
+    scene.add(gR);
+    drones.R = gR;
+
+    hud.innerHTML =
+      `Станция П: ${stationSize.x.toFixed(2)}×${stationSize.z.toFixed(2)}×${stationSize.y.toFixed(2)} st  ·  ` +
+      `Дрон: ${droneSize.x.toFixed(2)}×${droneSize.z.toFixed(2)}×${droneSize.y.toFixed(2)} st<br>` +
+      `Жми «▶ Респавн Л» или «▶ Респавн П» — броневорота уходят ВНИЗ в пол, дрон выкатывается!`;
+    setView("iso");
+    // Auto-play right bay once on load so the user sees it alive immediately!
+    setTimeout(() => startRespawn("R"), 450);
+  });
+
+  loader.parse(b64ToBuffer(FPV_B64), "", (fGltf) => {
+    const root = fGltf.scene;
+    root.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    const fb = new THREE.Box3().setFromObject(root);
+    const fc = fb.getCenter(new THREE.Vector3());
+    root.position.set(-fc.x, -fb.min.y, -fc.z);
+    const fs = new THREE.Vector3(); fb.getSize(fs);
+    fpvGroup = new THREE.Group();
+    fpvGroup.add(root);
+    fpvGroup.position.set(0, 0, -(fs.z / 2 + 5.0));
+    fpvGroup.visible = false;
+    scene.add(fpvGroup);
+  });
+
+  loader.parse(b64ToBuffer(COLBA_B64), "", (cGltf) => {
+    const colba = cGltf.scene;
+    colba.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    const cb = new THREE.Box3().setFromObject(colba);
+    const cc = cb.getCenter(new THREE.Vector3());
+    colba.position.set(-cc.x, -cb.min.y, -cc.z);
+    const cs = new THREE.Vector3(); cb.getSize(cs);
+    const k = 10.2 / Math.max(cs.x, cs.z, 1e-3);
+    colba.scale.multiplyScalar(k);
+    colba.position.multiplyScalar(k);
+    colbaGroup = new THREE.Group();
+    colbaGroup.add(colba);
+    colbaGroup.position.set(-10.5, 0, 0);
+    colbaGroup.visible = false;
+    scene.add(colbaGroup);
+  });
+});
+
+// UI events
+document.getElementById("btnPlayL").addEventListener("click", () => startRespawn("L"));
+document.getElementById("btnPlayR").addEventListener("click", () => startRespawn("R"));
+document.getElementById("btnDoors").addEventListener("click", (e) => {
+  animState.doorsOpen = !animState.doorsOpen;
+  e.currentTarget.classList.toggle("active", animState.doorsOpen);
+  e.currentTarget.textContent = animState.doorsOpen ? "Поднять ворота" : "Опустить ворота";
+});
+document.querySelectorAll("[data-view]").forEach((b) => {
+  b.addEventListener("click", () => setView(b.dataset.view));
+});
+document.querySelectorAll("[data-el]").forEach((b) => {
+  b.addEventListener("click", () => setElement(b.dataset.el));
+});
+document.getElementById("btnFpv").addEventListener("click", (e) => {
+  const on = e.currentTarget.classList.toggle("active");
+  if (fpvGroup) fpvGroup.visible = on;
+  document.getElementById("legFpv").style.display = on ? "block" : "none";
+  setView("iso");
+});
+document.getElementById("btnColba").addEventListener("click", (e) => {
+  const on = e.currentTarget.classList.toggle("active");
+  if (colbaGroup) colbaGroup.visible = on;
+  document.getElementById("legColba").style.display = on ? "block" : "none";
+  setView("iso");
+});
+document.getElementById("btnSpin").addEventListener("click", (e) => {
+  controls.autoRotate = e.currentTarget.classList.toggle("active");
+});
+document.getElementById("btnTheme").addEventListener("click", (e) => {
+  const light = stage.classList.toggle("light");
+  e.currentTarget.classList.toggle("active", light);
+  e.currentTarget.textContent = light ? "Тёмный" : "Светлый";
+});
+
+let prev = performance.now();
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = Math.min((now - prev) / 1000, 0.05);
+  prev = now;
+
+  ["L", "R"].forEach((side) => {
+    const s = animState[side];
+    if (s.active) {
+      s.t += dt;
+      // 0.0..0.60: door opens up
+      // 0.45..1.45: drone rolls out from alcove into П dock slot
+      // 1.70..2.30: door closes back down (unless toggle is open)
+      const openA = smoothstep(s.t / 0.60);
+      const rollA = smoothstep((s.t - 0.45) / 1.00);
+      const closeA = animState.doorsOpen ? 0 : smoothstep((s.t - 1.70) / 0.60);
+      const door = Math.max(0, openA - closeA);
+      animState.doorPos[side] = door;
+      applyDoor(side, door);
+
+      if (drones[side]) {
+        drones[side].visible = s.t > 0.28;
+        drones[side].position.z = INSIDE_Z + (DOCK_Z - INSIDE_Z) * rollA;
+        // Subtle rollout suspension bob
+        const moving = s.t > 0.45 && s.t < 1.45;
+        drones[side].position.y = moving ? Math.sin(rollA * Math.PI * 3) * 0.03 : 0;
+      }
+      if (s.t >= 2.35) {
+        s.active = false;
+        if (drones[side]) drones[side].position.y = 0;
+      }
+    } else {
+      const target = animState.doorsOpen ? 1 : 0;
+      animState.doorPos[side] += (target - animState.doorPos[side]) * Math.min(1, dt * 8);
+      applyDoor(side, animState.doorPos[side]);
+    }
+  });
+
+  controls.update();
+  renderer.render(scene, camera);
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>

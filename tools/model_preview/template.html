@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>3D Viewer — __MODEL_NAME__</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    color: var(--foreground, #e6e8ec);
+    font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+    font-size: 13px;
+  }
+  .wrap {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+  .spacer { flex: 1 1 auto; }
+  button, label.btn {
+    appearance: none;
+    border: 1px solid var(--border, rgba(255,255,255,0.14));
+    background: var(--secondary, rgba(255,255,255,0.06));
+    color: var(--secondary-foreground, var(--foreground, #e6e8ec));
+    border-radius: var(--radius, 6px);
+    padding: 4px 9px;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    user-select: none;
+    transition: background 0.12s, border-color 0.12s;
+  }
+  button:hover, label.btn:hover {
+    background: var(--accent, rgba(255,255,255,0.12));
+  }
+  button.active {
+    background: var(--primary, #3b82f6);
+    color: var(--primary-foreground, #fff);
+    border-color: var(--primary, #3b82f6);
+  }
+  input[type="file"] { display: none; }
+  .stage {
+    position: relative;
+    width: 100%;
+    height: 440px;
+    border-radius: var(--radius, 8px);
+    overflow: hidden;
+    background: radial-gradient(circle at 50% 35%, #2b303a 0%, #171a20 75%, #111318 100%);
+    border: 1px solid var(--border, rgba(255,255,255,0.1));
+  }
+  .stage.light {
+    background: radial-gradient(circle at 50% 35%, #f4f6f9 0%, #dfe4ec 78%, #cfd6e0 100%);
+  }
+  .stage.dragover {
+    outline: 2px dashed var(--brand, #3b82f6);
+    outline-offset: -4px;
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+  .hud {
+    position: absolute;
+    left: 10px;
+    bottom: 8px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    background: rgba(16, 18, 24, 0.72);
+    color: #dfe4ec;
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+    font-size: 11px;
+    line-height: 1.4;
+    pointer-events: none;
+    backdrop-filter: blur(4px);
+  }
+  .stage.light .hud {
+    background: rgba(255, 255, 255, 0.8);
+    color: #1f2430;
+  }
+  .hint {
+    position: absolute;
+    right: 10px;
+    bottom: 8px;
+    font-size: 11px;
+    color: rgba(223, 228, 236, 0.65);
+    pointer-events: none;
+  }
+  .stage.light .hint { color: rgba(31, 36, 48, 0.6); }
+  .err {
+    position: absolute;
+    inset: 0;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 16px;
+    color: #fca5a5;
+    background: rgba(17, 19, 24, 0.85);
+    font-size: 12px;
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar">
+    <div class="group">
+      <button data-view="iso" class="active">ISO</button>
+      <button data-view="front">Спереди</button>
+      <button data-view="side">Сбоку</button>
+      <button data-view="top">Сверху</button>
+      <button data-view="back">Сзади</button>
+      <button data-view="game" title="Дистанция игровой камеры (~150 px)">Игровая</button>
+    </div>
+    <div class="spacer"></div>
+    <div class="group">
+      <button id="btnSpin" class="active">↻ Вращение</button>
+      <button id="btnWire">Сетка</button>
+      <button id="btnGrid" class="active">Пол 4×4</button>
+      <button id="btnTheme">Светлый фон</button>
+      <label class="btn" for="fileInput">Открыть .glb</label>
+      <input id="fileInput" type="file" accept=".glb,.gltf" />
+    </div>
+  </div>
+  <div class="stage" id="stage">
+    <div class="hud" id="hud">Загрузка…</div>
+    <div class="hint">ЛКМ — крутить · ПКМ — сдвиг · колесо — зум · можно перетащить .glb</div>
+    <div class="err" id="err"></div>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+const DEFAULT_NAME = "__MODEL_NAME__";
+const DEFAULT_GLB_B64 = "__MODEL_B64__";
+
+const stage = document.getElementById("stage");
+const hud = document.getElementById("hud");
+const errEl = document.getElementById("err");
+
+function showError(msg) {
+  errEl.textContent = msg;
+  errEl.style.display = "flex";
+  hud.textContent = "Ошибка";
+}
+
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+} catch (e) {
+  showError("WebGL недоступен: " + (e?.message || e));
+  throw e;
+}
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.15;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+stage.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+
+const camera = new THREE.PerspectiveCamera(38, 1, 0.05, 500);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.07;
+controls.autoRotate = true;
+controls.autoRotateSpeed = 1.8;
+controls.maxPolarAngle = Math.PI * 0.495;
+
+// Студийное освещение (без HDR-файлов)
+const hemi = new THREE.HemisphereLight(0xdbe8ff, 0x262a34, 0.9);
+scene.add(hemi);
+
+const keyLight = new THREE.DirectionalLight(0xffffff, 2.1);
+keyLight.position.set(6, 10, 7);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(1024, 1024);
+keyLight.shadow.bias = -0.0005;
+scene.add(keyLight);
+
+const fillLight = new THREE.DirectionalLight(0xb8d0ff, 0.85);
+fillLight.position.set(-7, 5, -3);
+scene.add(fillLight);
+
+const rimLight = new THREE.DirectionalLight(0xffffff, 0.75);
+rimLight.position.set(-2, 6, -9);
+scene.add(rimLight);
+
+// Сетка пола и рамка клетки 4x4 studs
+const floorGroup = new THREE.Group();
+const grid = new THREE.GridHelper(12, 12, 0x4b5563, 0x2d3340);
+grid.position.y = 0.001;
+floorGroup.add(grid);
+
+const cellEdges = new THREE.EdgesGeometry(new THREE.BoxGeometry(4, 0.02, 4));
+const cellFrame = new THREE.LineSegments(
+  cellEdges,
+  new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.7 })
+);
+cellFrame.position.y = 0.01;
+floorGroup.add(cellFrame);
+
+const shadowPlane = new THREE.Mesh(
+  new THREE.PlaneGeometry(24, 24),
+  new THREE.ShadowMaterial({ opacity: 0.35 })
+);
+shadowPlane.rotation.x = -Math.PI / 2;
+shadowPlane.receiveShadow = true;
+floorGroup.add(shadowPlane);
+scene.add(floorGroup);
+
+let currentRoot = null;
+let wireOn = false;
+let modelBox = new THREE.Box3();
+let modelSize = new THREE.Vector3(4, 2, 4);
+let modelCenter = new THREE.Vector3(0, 1, 0);
+let activeName = DEFAULT_NAME;
+
+function updateSize() {
+  const w = stage.clientWidth || 700;
+  const h = stage.clientHeight || 440;
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h, false);
+}
+new ResizeObserver(updateSize).observe(stage);
+updateSize();
+
+function setView(mode) {
+  document.querySelectorAll("[data-view]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.view === mode);
+  });
+  const maxDim = Math.max(modelSize.x, modelSize.y, modelSize.z, 1);
+  const d = maxDim * 1.95;
+  const c = modelCenter;
+  controls.target.copy(c);
+  if (mode === "iso") {
+    camera.position.set(c.x + d * 0.72, c.y + d * 0.56, c.z + d * 0.78);
+  } else if (mode === "front") {
+    camera.position.set(c.x, c.y + d * 0.12, c.z + d * 1.05);
+  } else if (mode === "back") {
+    camera.position.set(c.x, c.y + d * 0.12, c.z - d * 1.05);
+  } else if (mode === "side") {
+    camera.position.set(c.x + d * 1.05, c.y + d * 0.15, c.z);
+  } else if (mode === "top") {
+    camera.position.set(c.x, c.y + d * 1.35, c.z + 0.01);
+  } else if (mode === "game") {
+    const g = maxDim * 4.4;
+    camera.position.set(c.x + g * 0.45, c.y + g * 0.78, c.z + g * 0.55);
+  }
+  controls.update();
+}
+
+function applyWireframe() {
+  if (!currentRoot) return;
+  currentRoot.traverse((obj) => {
+    if (!obj.isMesh || !obj.material) return;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    mats.forEach((m) => { m.wireframe = wireOn; });
+  });
+}
+
+function loadArrayBuffer(buf, name) {
+  errEl.style.display = "none";
+  const loader = new GLTFLoader();
+  loader.parse(
+    buf,
+    "",
+    (gltf) => {
+      if (currentRoot) {
+        scene.remove(currentRoot);
+        currentRoot.traverse((o) => {
+          if (o.geometry) o.geometry.dispose();
+        });
+      }
+      const root = gltf.scene;
+      let tris = 0;
+      let meshes = 0;
+      root.traverse((obj) => {
+        if (!obj.isMesh) return;
+        meshes += 1;
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+        const g = obj.geometry;
+        if (g.index) tris += g.index.count / 3;
+        else if (g.attributes?.position) tris += g.attributes.position.count / 3;
+        // Поддержка прозрачности стекла в preview
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        mats.forEach((m) => {
+          if (m.transmission && m.transmission > 0) {
+            m.transparent = true;
+            m.opacity = Math.min(m.opacity ?? 1, 0.45);
+          }
+          m.needsUpdate = true;
+        });
+      });
+
+      // Центрируем по XZ и ставим низом на y = 0
+      const box = new THREE.Box3().setFromObject(root);
+      const center = box.getCenter(new THREE.Vector3());
+      root.position.x -= center.x;
+      root.position.z -= center.z;
+      root.position.y -= box.min.y;
+      scene.add(root);
+
+      modelBox.setFromObject(root);
+      modelBox.getSize(modelSize);
+      modelBox.getCenter(modelCenter);
+      currentRoot = root;
+      activeName = name;
+      applyWireframe();
+
+      hud.textContent =
+        `${activeName}  ·  ${meshes} дет.  ·  ${Math.round(tris).toLocaleString("ru-RU")} тр.  ·  ` +
+        `${modelSize.x.toFixed(2)}×${modelSize.y.toFixed(2)}×${modelSize.z.toFixed(2)} studs`;
+      setView("iso");
+    },
+    (err) => showError("Не удалось разобрать GLB: " + (err?.message || err))
+  );
+}
+
+function b64ToBuffer(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes.buffer;
+}
+
+// UI
+document.querySelectorAll("[data-view]").forEach((btn) => {
+  btn.addEventListener("click", () => setView(btn.dataset.view));
+});
+const btnSpin = document.getElementById("btnSpin");
+btnSpin.addEventListener("click", () => {
+  controls.autoRotate = !controls.autoRotate;
+  btnSpin.classList.toggle("active", controls.autoRotate);
+});
+const btnWire = document.getElementById("btnWire");
+btnWire.addEventListener("click", () => {
+  wireOn = !wireOn;
+  btnWire.classList.toggle("active", wireOn);
+  applyWireframe();
+});
+const btnGrid = document.getElementById("btnGrid");
+btnGrid.addEventListener("click", () => {
+  floorGroup.visible = !floorGroup.visible;
+  btnGrid.classList.toggle("active", floorGroup.visible);
+});
+const btnTheme = document.getElementById("btnTheme");
+btnTheme.addEventListener("click", () => {
+  const light = stage.classList.toggle("light");
+  btnTheme.classList.toggle("active", light);
+  btnTheme.textContent = light ? "Тёмный фон" : "Светлый фон";
+});
+
+function handleFile(file) {
+  if (!file) return;
+  file.arrayBuffer().then((buf) => loadArrayBuffer(buf, file.name));
+}
+document.getElementById("fileInput").addEventListener("change", (e) => {
+  handleFile(e.target.files?.[0]);
+});
+stage.addEventListener("dragover", (e) => {
+  e.preventDefault();
+  stage.classList.add("dragover");
+});
+stage.addEventListener("dragleave", () => stage.classList.remove("dragover"));
+stage.addEventListener("drop", (e) => {
+  e.preventDefault();
+  stage.classList.remove("dragover");
+  handleFile(e.dataTransfer?.files?.[0]);
+});
+
+// Остановка автовращения при первом касании пользователем — чтобы не мешало
+controls.addEventListener("start", () => {
+  if (controls.autoRotate) {
+    controls.autoRotate = false;
+    btnSpin.classList.remove("active");
+  }
+});
+
+// Старт
+loadArrayBuffer(b64ToBuffer(DEFAULT_GLB_B64), DEFAULT_NAME);
+
+function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>

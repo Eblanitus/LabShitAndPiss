@@ -385,9 +385,10 @@ function TowerBuilder.PourElement(tower, elementKey)
 		return false, "нет такого элемента"
 	end
 
-	-- Элемент принимают только турели: у стены нет fireRate, и лить в неё некуда.
+	-- Элемент принимают турели (fireRate) и постройки, которым он нужен по своей механике
+	-- (acceptsElement — Станция носильщиков заряжает своих дронов).
 	local towerData = Towers[tower:GetAttribute("Type")]
-	if towerData and not towerData.fireRate then
+	if towerData and not (towerData.fireRate or towerData.acceptsElement) then
 		return false, ("%s элемент не принимает"):format(towerData.name)
 	end
 

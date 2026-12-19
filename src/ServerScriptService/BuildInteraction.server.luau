@@ -57,8 +57,8 @@ RequestBuildTower.OnServerEvent:Connect(function(player, cx, cz, buildingType, t
 
 	local ok, result = TowerBuilder.Build(cx, cz, buildingType, turn)
 	if ok then
-		-- Подсказка заливки нужна только тому, кто элемент принимает.
-		if Towers[buildingType].fireRate then
+		-- Подсказка заливки нужна тому, кто элемент принимает: турели и Станция носильщиков.
+		if Towers[buildingType].fireRate or Towers[buildingType].acceptsElement then
 			PourPrompt.Add(result)
 		end
 		Tutorial.Report("build")
