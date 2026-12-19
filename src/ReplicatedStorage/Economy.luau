@@ -51,7 +51,7 @@ Economy.carrierSpeed = 14
 Economy.carrierLoadedSpeed = 10
 Economy.pickupTime = 0.6
 Economy.assignInterval = 0.5
-Economy.carrierLift = 0.35
+Economy.carrierLift = 0 -- у нового CarrierDroneTemplate гусеницы уже на y = 0
 
 -- Радиус, в котором клиент убирает лежащие останки без своей туши (клочья, лужица),
 -- когда их подобрали, studs при масштабе 3.
